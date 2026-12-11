@@ -148,4 +148,16 @@ void power_clear_vin_recoverable(void);
  */
 void power_restore_vin_recoverable_after_hibernate(bool recoverable);
 
+/**
+ * Check whether a power-cycle restart is currently pending
+ *
+ * @return true while waiting to restart after a power cut
+ */
+bool power_is_restart_pending(void);
+
+/**
+ * Process deferred power manager tasks (call from main loop)
+ */
+void power_process_task(void);
+
 #endif

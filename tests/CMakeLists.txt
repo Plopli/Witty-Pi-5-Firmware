@@ -101,3 +101,14 @@ add_test(NAME dst_script COMMAND dst_script)
 add_wp5_unit_test(unit_harness
     unit/test_harness.c
 )
+
+add_wp5_unit_test(unit_power_restart
+    unit/test_power_restart.c
+    ${WP5_SRC_DIR}/power.c
+    ${WP5_SRC_DIR}/hibernate.c
+)
+
+add_wp5_unit_test(unit_i2c_isr
+    unit/test_i2c_isr.c
+    ${WP5_SRC_DIR}/i2c.c
+)

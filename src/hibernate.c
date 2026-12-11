@@ -224,6 +224,11 @@ bool hibernate_can_enter(void) {
         hibernate_block_flags |= HIBERNATE_BLOCK_RPI_NOT_OFF;
     }
 
+    // Do not hibernate while waiting for a scheduled power-cycle restart.
+    if (power_is_restart_pending()) {
+        hibernate_block_flags |= HIBERNATE_BLOCK_RESTART_PENDING;
+    }
+
     // Do not hibernate while the host may still be accessing the virtual disk.
     if (is_usb_msc_device_mounted()) {
         hibernate_block_flags |= HIBERNATE_BLOCK_USB_MOUNTED;

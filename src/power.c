@@ -1,4 +1,6 @@
 #include <hardware/gpio.h>
+#include <hardware/sync.h>
+#include <hardware/timer.h>
 #include <pico/time.h>
 
 #include "main.h"
@@ -49,6 +51,9 @@ alarm_id_t power_off_alarm_id = -1;
 alarm_id_t system_up_alarm_id = -1;
 
 alarm_id_t rpi_off_intermittent_task_alarm_id = -1;
+static alarm_id_t power_cycle_alarm_id = -1;
+static volatile bool power_cycle_restart_pending = false;
+static volatile bool power_cycle_restart_due = false;
 
 uint8_t power_mode = POWER_MODE_NONE;
 
@@ -153,7 +158,7 @@ static bool power_is_vin_hot_standby_enabled(void) {
 static void power_ensure_dcdc_enabled(void) {
     if (gpio_get(GPIO_DCDC_ENABLE) == false) {
         gpio_put(GPIO_DCDC_ENABLE, true);
-        sleep_us(DCDC_ON_DELAY_US);
+        busy_wait_us_32(DCDC_ON_DELAY_US);
     }
 }
 
@@ -329,6 +334,19 @@ void schedule_rpi_off_intermittent_task(void) {
  * Initialize power manager
  */
 void power_init(void) {
+	current_rpi_state = STATE_OFF;
+	power_mode = POWER_MODE_NONE;
+	power_low_counter = 0;
+	heartbeat_missing_count = 0;
+	power_cut_callback = NULL;
+	heartbeat_missed_alarm_id = -1;
+	power_off_alarm_id = -1;
+	system_up_alarm_id = -1;
+	rpi_off_intermittent_task_alarm_id = -1;
+	power_cycle_alarm_id = -1;
+	power_cycle_restart_pending = false;
+	power_cycle_restart_due = false;
+
 	gpio_init(GPIO_PI_HAS_3V3);
 	gpio_set_dir(GPIO_PI_HAS_3V3, GPIO_IN);
 	gpio_set_input_enabled(GPIO_PI_HAS_3V3, false); // Disable by default due to RP2350-E9
@@ -469,6 +487,16 @@ bool is_rpi_powered(void) {
 bool request_startup(uint8_t reason) {
     if (current_rpi_state == STATE_OFF) {
 
+        uint32_t irq_state = save_and_disable_interrupts();
+        alarm_id_t pending_restart_alarm = power_cycle_alarm_id;
+        power_cycle_alarm_id = -1;
+        power_cycle_restart_pending = false;
+        power_cycle_restart_due = false;
+        restore_interrupts(irq_state);
+        if (pending_restart_alarm >= 0) {
+            cancel_alarm(pending_restart_alarm);
+        }
+
         hibernate_clear_forced_entry();
 
         action_reason = (reason << 4) | (action_reason & 0xF);  // Set action reason
@@ -507,12 +535,33 @@ bool request_startup(uint8_t reason) {
 }
 
 
+static int64_t power_cycle_restart_callback(alarm_id_t id, void *user_data) {
+    (void)user_data;
+    if (power_cycle_restart_pending && power_cycle_alarm_id == id) {
+        power_cycle_alarm_id = -1;
+        power_cycle_restart_due = true;
+    }
+    return 0;
+}
+
+
 void restart_after_power_cut(void) {
     power_cut_callback = NULL;
     cancel_alarm(rpi_off_intermittent_task_alarm_id);
-    sleep_us(POWER_CYCLE_INTERVAL_US);
-    debug_log("Restart as previously requested.\n");
-    request_startup(ACTION_REASON_REBOOT);
+    rpi_off_intermittent_task_alarm_id = -1;
+    cancel_alarm(power_cycle_alarm_id);
+    power_cycle_restart_due = false;
+    power_cycle_restart_pending = true;
+    power_cycle_alarm_id = add_alarm_in_us(
+        POWER_CYCLE_INTERVAL_US,
+        power_cycle_restart_callback,
+        NULL,
+        true
+    );
+    if (power_cycle_alarm_id < 0) {
+        debug_log("Failed to schedule power-cycle timer; restarting immediately.\n");
+        power_cycle_restart_due = true;
+    }
 }
 
 
@@ -729,7 +778,10 @@ int power_source_polling(void) {
 	} else {    // Raspberry Pi is not powered
 		power_mode = POWER_MODE_NONE;
 		
-		if (can_vin_turn_on_rpi() && !can_cur_time_turn_off_rpi() && !can_temperature_turn_off_rpi()) {
+		if (!power_is_restart_pending() &&
+		    can_vin_turn_on_rpi() &&
+		    !can_cur_time_turn_off_rpi() &&
+		    !can_temperature_turn_off_rpi()) {
 		    debug_log("Startup occurs due to high Vin.\n");
 			request_startup(ACTION_REASON_VIN_RECOVER);
 			return POWER_RECOVER_STARTUP;
@@ -833,4 +885,26 @@ void power_clear_vin_recoverable(void) {
  */
 void power_restore_vin_recoverable_after_hibernate(bool recoverable) {
     vin_recoverable = recoverable;
+}
+
+bool power_is_restart_pending(void) {
+    return power_cycle_restart_pending;
+}
+
+void power_process_task(void) {
+    uint32_t irq_state = save_and_disable_interrupts();
+    bool due = power_cycle_restart_due;
+    if (due) {
+        power_cycle_restart_due = false;
+        power_cycle_restart_pending = false;
+        power_cycle_alarm_id = -1;
+    }
+    restore_interrupts(irq_state);
+
+    if (due) {
+        debug_log("Restart as previously requested.\n");
+        if (current_rpi_state == STATE_OFF) {
+            request_startup(ACTION_REASON_REBOOT);
+        }
+    }
 }

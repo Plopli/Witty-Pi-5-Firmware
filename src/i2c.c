@@ -4,8 +4,10 @@
 #include <hardware/i2c.h>
 #include <hardware/powman.h>
 #include <hardware/sync.h>
+#include <hardware/timer.h>
 #include <tusb.h>
 #include <string.h>
+#include <strings.h>
 
 #include "wp5_i2c_slave.h"
 #include "i2c.h"
@@ -1098,7 +1100,7 @@ static void i2c_slave_handler(i2c_inst_t *i2c, i2c_slave_event_t event) {
         break;
     case I2C_SLAVE_REQUEST: // Master is requesting data from this slave device
         last_external_i2c_active_time = powman_timer_get_ms();
-        sleep_us(7);
+        busy_wait_us_32(7);
         uint8_t data = 0x00;
         
         if (i2c_index == -1) {  // No index was written beforehand, use the cached index
