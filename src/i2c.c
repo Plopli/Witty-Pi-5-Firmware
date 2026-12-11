@@ -120,6 +120,7 @@ typedef struct {  // Pending command snapshot
 static volatile bool admin_cmd_pending = false;
 static volatile bool admin_cmd_running = false;
 static AdminCommandPending admin_cmd = {0};
+static volatile uint8_t pending_external_shutdown_req = 0;
 
 static void queue_admin_command(uint8_t dir, uint8_t pwd, uint8_t cmd);
 static void run_admin_command_deferred(uint8_t dir, uint8_t pwd, uint8_t cmd);
@@ -651,12 +652,23 @@ static void run_admin_command_deferred(uint8_t dir, uint8_t pwd, uint8_t cmd) {
  * This ensures filesystem operations are not performed in I2C IRQ context.
  */
 void i2c_process_pending_admin_command(void) {
+    uint32_t irq_state = save_and_disable_interrupts();
+    uint8_t shutdown_req = pending_external_shutdown_req;
+    pending_external_shutdown_req = 0;
+    restore_interrupts(irq_state);
+
+    if (shutdown_req == ADMIN_RPI_POWERING_OFF) {
+        request_shutdown(false, ACTION_REASON_EXTERNAL_SHUTDOWN);
+    } else if (shutdown_req == ADMIN_RPI_REBOOTING) {
+        request_shutdown(true, ACTION_REASON_EXTERNAL_REBOOT);
+    }
+
     if (!admin_cmd_pending) {
         return;
     }
 
     // Take the pending command snapshot
-    uint32_t irq_state = save_and_disable_interrupts();
+    irq_state = save_and_disable_interrupts();
     if (!admin_cmd_pending || !admin_cmd.valid) {
         restore_interrupts(irq_state);
         return;
@@ -1041,11 +1053,9 @@ static void i2c_slave_handler(i2c_inst_t *i2c, i2c_slave_event_t event) {
 							clear_system_up_timer();
 						}
 						break;
-					case I2C_ADMIN_SHUTDOWN:    // Received shutdown/reboot request
-					    if (data == ADMIN_RPI_POWERING_OFF)  {
-					        request_shutdown(false, ACTION_REASON_EXTERNAL_SHUTDOWN);
-					    } else if (data == ADMIN_RPI_REBOOTING)  {
-					        request_shutdown(true, ACTION_REASON_EXTERNAL_REBOOT);
+					case I2C_ADMIN_SHUTDOWN:    // Received shutdown/reboot request (deferred out of I2C IRQ)
+					    if (data == ADMIN_RPI_POWERING_OFF || data == ADMIN_RPI_REBOOTING) {
+					        pending_external_shutdown_req = data;
 					    }
 						break;
 					case I2C_ADMIN_DIR:         // Set directory
@@ -1157,6 +1167,15 @@ static void i2c_slave_handler(i2c_inst_t *i2c, i2c_slave_event_t event) {
  * Slave device connects to Raspberry Pi's I2C bus 1
  */
 void i2c_devices_init(void) {
+
+    i2c_index = -1;
+    i2c_cached_index = 0;
+    memset(i2c_admin_reg, 0, sizeof(i2c_admin_reg));
+    admin_cmd_pending = false;
+    admin_cmd_running = false;
+    admin_cmd = (AdminCommandPending){0};
+    pending_external_shutdown_req = 0;
+    external_i2c_pause_depth = 0;
 
     // Initialize I2C master device
     gpio_init(I2C_MASTER_SDA_PIN);
