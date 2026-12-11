@@ -244,8 +244,10 @@ bool hibernate_can_enter(void) {
         hibernate_block_flags |= HIBERNATE_BLOCK_RTC_PENDING;
     }
 
-    // Already-active wake lines should be handled before entering POWMAN.
-    if (hibernate_get_active_gpio_flags() != 0u) {
+    // Already-active wake lines or latched GPIO wake events must be handled before entering POWMAN.
+    if (hibernate_get_active_gpio_flags() != 0u ||
+        button_has_pending_event() ||
+        ts_has_pending_alert()) {
         hibernate_block_flags |= HIBERNATE_BLOCK_GPIO_ACTIVE;
     }
 

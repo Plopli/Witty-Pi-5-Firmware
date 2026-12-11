@@ -13,6 +13,7 @@ void mock_pico_reset(void);
 /* ISR context & sleep guard */
 void mock_pico_set_in_isr(bool in_isr);
 bool mock_pico_is_in_isr(void);
+bool mock_pico_are_irqs_disabled(void);
 void mock_pico_fail_on_sleep_in_isr(bool enabled);
 uint32_t mock_pico_get_sleep_in_isr_count(void);
 uint64_t mock_pico_get_sleep_us_total(void);

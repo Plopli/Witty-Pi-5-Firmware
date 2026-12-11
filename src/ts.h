@@ -99,4 +99,18 @@ void ts_process_captured_alert(int status);
  */
 void ts_process_alert(void);
 
+/**
+ * Check whether a deferred TMP112 GPIO alert is pending
+ *
+ * @return true if a GPIO alert was latched
+ */
+bool ts_has_pending_alert(void);
+
+/**
+ * Consume a latched TMP112 GPIO alert for main-loop processing
+ *
+ * @return true if an alert was pending
+ */
+bool ts_take_gpio_alert(void);
+
 #endif

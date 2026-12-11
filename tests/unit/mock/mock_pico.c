@@ -34,6 +34,7 @@ typedef struct {
 static uint64_t mock_time_us = 0;
 static uint64_t mock_powman_us = 0;
 static bool mock_in_isr = false;
+static bool mock_irqs_disabled = false;
 static bool mock_fail_sleep_in_isr = true;
 static uint32_t mock_sleep_in_isr_count = 0;
 static uint64_t mock_sleep_us_total = 0;
@@ -85,6 +86,7 @@ void mock_pico_reset(void) {
     mock_time_us = 0;
     mock_powman_us = 0;
     mock_in_isr = false;
+    mock_irqs_disabled = false;
     mock_fail_sleep_in_isr = true;
     mock_sleep_in_isr_count = 0;
     mock_sleep_us_total = 0;
@@ -111,6 +113,10 @@ void mock_pico_set_in_isr(bool in_isr) {
 
 bool mock_pico_is_in_isr(void) {
     return mock_in_isr;
+}
+
+bool mock_pico_are_irqs_disabled(void) {
+    return mock_irqs_disabled;
 }
 
 void mock_pico_fail_on_sleep_in_isr(bool enabled) {
@@ -446,11 +452,13 @@ void gpio_set_irq_enabled(uint gpio, uint32_t event_mask, bool enabled) {
 /* --- Sync implementations --- */
 
 uint32_t save_and_disable_interrupts(void) {
-    return 0;
+    uint32_t prev = mock_irqs_disabled ? 1u : 0u;
+    mock_irqs_disabled = true;
+    return prev;
 }
 
 void restore_interrupts(uint32_t status) {
-    (void)status;
+    mock_irqs_disabled = (status != 0u);
 }
 
 void __dmb(void) {

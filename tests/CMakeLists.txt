@@ -112,3 +112,13 @@ add_wp5_unit_test(unit_i2c_isr
     unit/test_i2c_isr.c
     ${WP5_SRC_DIR}/i2c.c
 )
+
+add_wp5_unit_test(unit_button_isr
+    unit/test_button_isr.c
+    ${WP5_SRC_DIR}/button.c
+)
+
+add_wp5_unit_test(unit_ts_isr
+    unit/test_ts_isr.c
+    ${WP5_SRC_DIR}/ts.c
+)

@@ -2,6 +2,7 @@
 #include <string.h>
 #include <hardware/gpio.h>
 #include <hardware/i2c.h>
+#include <hardware/sync.h>
 
 #include "ts.h"
 #include "i2c.h"
@@ -18,6 +19,7 @@
 
 gpio_event_callback_t below_callback = NULL;
 gpio_event_callback_t over_callback = NULL;
+static volatile bool ts_gpio_alert_seen = false;
 
 
 // Get SMBus alert status
@@ -25,7 +27,9 @@ gpio_event_callback_t over_callback = NULL;
 // @return The status, -1 if error
 int get_smbus_alert_status() {
     uint8_t received_byte;
+    uint32_t irq_state = save_and_disable_interrupts();
     int ret = i2c_read_blocking(i2c0, SMBUS_ALERT_RESPONSE_ADDRESS, &received_byte, 1, false);
+    restore_interrupts(irq_state);
     if (ret != 1) {
         return -1;
     }
@@ -78,6 +82,23 @@ void ts_process_captured_alert(int status) {
 }
 
 
+static void ts_alert_occurred(void) {
+    /* Defer all I2C0 reads and temperature actions out of GPIO IRQ. */
+    ts_gpio_alert_seen = true;
+}
+
+bool ts_has_pending_alert(void) {
+    return ts_gpio_alert_seen;
+}
+
+bool ts_take_gpio_alert(void) {
+    uint32_t irq_state = save_and_disable_interrupts();
+    bool seen = ts_gpio_alert_seen;
+    ts_gpio_alert_seen = false;
+    restore_interrupts(irq_state);
+    return seen;
+}
+
 // Process a temperature alert during normal operation.
 void ts_process_alert(void) {
     ts_process_captured_alert(ts_capture_alert_status());
@@ -108,9 +129,10 @@ void ts_init(gpio_event_callback_t below, gpio_event_callback_t over) {
     gpio_set_dir(GPIO_TS_INT, GPIO_IN);
     gpio_pull_up(GPIO_TS_INT);
 
+    ts_gpio_alert_seen = false;
     below_callback = below;
     over_callback = over;
-    gpio_register_callback(GPIO_TS_INT, GPIO_IRQ_EDGE_FALL, ts_process_alert);
+    gpio_register_callback(GPIO_TS_INT, GPIO_IRQ_EDGE_FALL, ts_alert_occurred);
 
 	ts_set_t_low_mc((int32_t)conf_get(CONF_BELOW_TEMP_POINT) * 1000);
 	register_item_changed_callback(CONF_BELOW_TEMP_POINT, on_temp_point_conf_changed);

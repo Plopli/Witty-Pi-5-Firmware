@@ -27,5 +27,17 @@ typedef struct {
 
 bool button_init(gpio_event_callback_t down, gpio_event_callback_t up, gpio_event_callback_t long_pressed);
 
+/**
+ * Check whether any deferred button event is waiting to be processed
+ *
+ * @return true if a button event is pending
+ */
+bool button_has_pending_event(void);
+
+/**
+ * Process deferred button callbacks outside GPIO/timer IRQ context
+ */
+void button_process_task(void);
+
 
 #endif

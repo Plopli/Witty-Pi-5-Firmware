@@ -513,6 +513,10 @@ int main() {
         usb_msc_process_task();
         i2c_process_pending_admin_command();  // Process deferred admin commands (FS ops outside I2C IRQ)
         power_process_task();                 // Process deferred power-cycle restarts outside timer IRQ
+        button_process_task();                // Process deferred button callbacks outside GPIO/timer IRQ
+        if (ts_take_gpio_alert()) {
+            ts_process_alert();
+        }
         rtc_process_pending_alarm_conf();  // Process deferred alarm configurations
         if (rtc_take_gpio_alarm()) {
             bool changed = dst_process_due_transition();

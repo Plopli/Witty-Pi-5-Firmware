@@ -60,6 +60,8 @@ FAKE_VALUE_FUNC(bool, dst_get_next_wakeup_ms, uint64_t *);
 FAKE_VOID_FUNC(process_log_task);
 FAKE_VALUE_FUNC(bool, is_log_saving_to_file);
 FAKE_VOID_FUNC(save_logs_to_file);
+FAKE_VALUE_FUNC(bool, button_has_pending_event);
+FAKE_VALUE_FUNC(bool, ts_has_pending_alert);
 
 /* Configurable conf_get stub */
 static uint8_t fake_ps_priority;
@@ -120,6 +122,8 @@ void setUp(void) {
     RESET_FAKE(process_log_task);
     RESET_FAKE(is_log_saving_to_file);
     RESET_FAKE(save_logs_to_file);
+    RESET_FAKE(button_has_pending_event);
+    RESET_FAKE(ts_has_pending_alert);
     FFF_RESET_HISTORY();
 
     fake_ps_priority = POWER_SOURCE_PRIORITY_VUSB;
@@ -143,6 +147,8 @@ void setUp(void) {
     is_fatfs_mounted_fake.return_val = true;
     is_usb_msc_device_mounted_fake.return_val = false;
     dst_get_next_wakeup_ms_fake.return_val = false;
+    button_has_pending_event_fake.return_val = false;
+    ts_has_pending_alert_fake.return_val = false;
 
     hibernate_init();
     hibernate_clear_forced_entry();
@@ -300,6 +306,18 @@ static void test_failed_reboot_startup_unblocks_hibernation(void) {
     TEST_ASSERT_TRUE(hibernate_can_enter());
 }
 
+static void test_pending_button_event_blocks_hibernation(void) {
+    button_has_pending_event_fake.return_val = true;
+    TEST_ASSERT_FALSE(hibernate_can_enter());
+    TEST_ASSERT_TRUE((hibernate_get_block_flags() & HIBERNATE_BLOCK_GPIO_ACTIVE) != 0);
+}
+
+static void test_pending_ts_alert_blocks_hibernation(void) {
+    ts_has_pending_alert_fake.return_val = true;
+    TEST_ASSERT_FALSE(hibernate_can_enter());
+    TEST_ASSERT_TRUE((hibernate_get_block_flags() & HIBERNATE_BLOCK_GPIO_ACTIVE) != 0);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_dcdc_enable_in_isr_does_not_sleep);
@@ -309,5 +327,7 @@ int main(void) {
     RUN_TEST(test_early_manual_startup_cancels_pending_power_cycle_timer);
     RUN_TEST(test_alarm_pool_exhaustion_falls_back_to_immediate_restart);
     RUN_TEST(test_failed_reboot_startup_unblocks_hibernation);
+    RUN_TEST(test_pending_button_event_blocks_hibernation);
+    RUN_TEST(test_pending_ts_alert_blocks_hibernation);
     return UNITY_END();
 }
