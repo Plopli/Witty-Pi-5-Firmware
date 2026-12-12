@@ -313,6 +313,9 @@ void clear_system_up_timer(void) {
 int64_t rpi_off_intermittent_task_callback(alarm_id_t id, void *user_data) {
 	rpi_off_intermittent_task();
 	uint8_t pulse_interval = conf_get(CONF_PULSE_INTERVAL);
+	if (pulse_interval == 0) {
+		pulse_interval = 1;
+	}
 	return (int64_t)pulse_interval * 1000000;
 }
 
@@ -320,6 +323,9 @@ int64_t rpi_off_intermittent_task_callback(alarm_id_t id, void *user_data) {
 // Schedule the task when Raspberry Pi is off
 void schedule_rpi_off_intermittent_task(void) {
 	uint8_t pulse_interval = conf_get(CONF_PULSE_INTERVAL);
+	if (pulse_interval == 0) {
+		pulse_interval = 1;
+	}
 	cancel_alarm(rpi_off_intermittent_task_alarm_id);
 	rpi_off_intermittent_task_alarm_id = add_alarm_in_us((int64_t)pulse_interval * 1000000, rpi_off_intermittent_task_callback, NULL, true);
 }

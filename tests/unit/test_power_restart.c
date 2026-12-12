@@ -30,6 +30,9 @@
 
 DEFINE_FFF_GLOBALS;
 
+extern int64_t rpi_off_intermittent_task_callback(alarm_id_t id, void *user_data);
+extern void schedule_rpi_off_intermittent_task(void);
+
 /* --- Fakes for external modules linked with src/power.c and src/hibernate.c --- */
 
 FAKE_VALUE_FUNC(uint16_t, get_vusb_mv);
@@ -430,6 +433,19 @@ static void test_hibernate_restores_stdio_and_usb_when_set_power_state_fails(voi
     TEST_ASSERT_EQUAL_UINT(1, tud_connect_fake.call_count);
 }
 
+static void test_zero_pulse_interval_clamps_to_one_second(void) {
+    fake_pulse_interval = 0;
+
+    TEST_ASSERT_EQUAL_INT64(1000000, rpi_off_intermittent_task_callback(0, NULL));
+
+    schedule_rpi_off_intermittent_task();
+    TEST_ASSERT_EQUAL_UINT(1, mock_pico_active_alarm_count());
+
+    /* Should NOT fire before 1s */
+    mock_pico_advance_time_us(999000ULL);
+    TEST_ASSERT_EQUAL_UINT(0, control_led_fake.call_count);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_dcdc_enable_in_isr_does_not_sleep);
@@ -446,5 +462,6 @@ int main(void) {
     RUN_TEST(test_low_voltage_shutdown_blocked_outside_state_on);
     RUN_TEST(test_hibernate_clears_scratch_when_configure_wakeup_state_fails);
     RUN_TEST(test_hibernate_restores_stdio_and_usb_when_set_power_state_fails);
+    RUN_TEST(test_zero_pulse_interval_clamps_to_one_second);
     return UNITY_END();
 }
