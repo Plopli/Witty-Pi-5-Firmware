@@ -369,8 +369,11 @@ static bool parse_uint8(const char **str, uint8_t *value) {
     char num_str[8] = {0};
     size_t len = 0;
 
-    while (isdigit(*p) && len < sizeof(num_str) - 1) {
+    while (isdigit((unsigned char)*p) && len < sizeof(num_str) - 1) {
         num_str[len++] = *p++;
+    }
+    if (len == 0 || isdigit((unsigned char)*p)) {
+        return false;
     }
     num_str[len] = '\0';
 

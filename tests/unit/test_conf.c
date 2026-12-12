@@ -282,6 +282,19 @@ static void test_conf_remove_shifts_callbacks_with_items(void) {
     TEST_ASSERT_NULL(obj.items[1].callback);
 }
 
+static void test_conf_parse_rejects_empty_non_digit_and_overflow_values(void) {
+    conf_obj_t obj = {0};
+
+    TEST_ASSERT_FALSE(conf_parse("{\"ADDRESS\":}", &obj));
+    TEST_ASSERT_FALSE(conf_parse("{\"ADDRESS\":abc}", &obj));
+    TEST_ASSERT_FALSE(conf_parse("{\"ADDRESS\":256}", &obj));
+    TEST_ASSERT_FALSE(conf_parse("{\"ADDRESS\":100000000}", &obj));
+
+    TEST_ASSERT_TRUE(conf_parse("{\"ADDRESS\":0,\"LOG_TO_FILE\":255}", &obj));
+    TEST_ASSERT_EQUAL_UINT8(0, obj.items[0].value);
+    TEST_ASSERT_EQUAL_UINT8(255, obj.items[1].value);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_conf_serialize_exact_boundary_sweep_has_no_overflow);
@@ -291,5 +304,6 @@ int main(void) {
     RUN_TEST(test_conf_sync_preserves_callbacks_by_key_fires_changed_and_prunes_unknown);
     RUN_TEST(test_conf_reset_preserves_callbacks_and_notifies_changed_items);
     RUN_TEST(test_conf_remove_shifts_callbacks_with_items);
+    RUN_TEST(test_conf_parse_rejects_empty_non_digit_and_overflow_values);
     return UNITY_END();
 }
