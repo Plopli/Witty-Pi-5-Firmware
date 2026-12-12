@@ -21,6 +21,7 @@
 DEFINE_FFF_GLOBALS;
 
 extern int64_t sync_powman_timer_callback(alarm_id_t id, void *user_data);
+extern void on_alarm_conf_changed(const char *key, uint8_t old_val, uint8_t new_val);
 
 uint8_t current_rpi_state = STATE_OFF;
 
@@ -234,6 +235,29 @@ static void test_sync_powman_timer_skips_pre_2000_write_to_rtc(void) {
     TEST_ASSERT_EQUAL_UINT(1, i2c_write_to_slave_fake.call_count);
 }
 
+static void test_on_alarm_conf_changed_tracks_alarm_seconds(void) {
+    /* Flush any prior pending state */
+    fake_alarm_day = 0;
+    RESET_FAKE(i2c_read_from_slave);
+    RESET_FAKE(i2c_write_to_slave);
+    set_virtual_register_fake.return_val = 1;
+    i2c_read_from_slave_fake.return_val = 1;
+    i2c_write_to_slave_fake.return_val = 1;
+    TEST_ASSERT_TRUE(rtc_flush_pending_alarm_conf());
+    TEST_ASSERT_FALSE(rtc_has_pending_alarm_conf());
+
+    current_rpi_state = STATE_OFF;
+    on_alarm_conf_changed(CONF_ALARM1_SECOND, 0x00, 0x30);
+    TEST_ASSERT_TRUE(rtc_has_pending_alarm_conf());
+
+    TEST_ASSERT_TRUE(rtc_flush_pending_alarm_conf());
+    TEST_ASSERT_FALSE(rtc_has_pending_alarm_conf());
+
+    current_rpi_state = STATE_ON;
+    on_alarm_conf_changed(CONF_ALARM2_SECOND, 0x00, 0x45);
+    TEST_ASSERT_TRUE(rtc_has_pending_alarm_conf());
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_can_cur_time_turn_off_rpi_returns_false_when_alarm_unconfigured);
@@ -244,5 +268,6 @@ int main(void) {
     RUN_TEST(test_rtc_set_time_requires_7_bytes_written_and_valid_year);
     RUN_TEST(test_timestamp_to_datetime_clamps_negative_to_2000_01_01);
     RUN_TEST(test_sync_powman_timer_skips_pre_2000_write_to_rtc);
+    RUN_TEST(test_on_alarm_conf_changed_tracks_alarm_seconds);
     return UNITY_END();
 }

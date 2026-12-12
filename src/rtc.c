@@ -311,11 +311,13 @@ static bool rtc_apply_alarm2_conf(void) {
 // Extra processing after alarm configuration is changed
 void on_alarm_conf_changed(const char *key, uint8_t old_val, uint8_t new_val) {
 	if (current_rpi_state == STATE_STOPPING || current_rpi_state == STATE_OFF) {
-		if (strcmp(key, CONF_ALARM1_MINUTE) == 0 || strcmp(key, CONF_ALARM1_HOUR) == 0 || strcmp(key, CONF_ALARM1_DAY) == 0) {
+		if (strcmp(key, CONF_ALARM1_SECOND) == 0 || strcmp(key, CONF_ALARM1_MINUTE) == 0 ||
+		    strcmp(key, CONF_ALARM1_HOUR) == 0 || strcmp(key, CONF_ALARM1_DAY) == 0) {
 		   alarm1_conf_changed_pending = true;
 		}
 	} else if (current_rpi_state == STATE_STARTING || current_rpi_state == STATE_ON) {
-		if (strcmp(key, CONF_ALARM2_MINUTE) == 0 || strcmp(key, CONF_ALARM2_HOUR) == 0 || strcmp(key, CONF_ALARM2_DAY) == 0) {
+		if (strcmp(key, CONF_ALARM2_SECOND) == 0 || strcmp(key, CONF_ALARM2_MINUTE) == 0 ||
+		    strcmp(key, CONF_ALARM2_HOUR) == 0 || strcmp(key, CONF_ALARM2_DAY) == 0) {
             alarm2_conf_changed_pending = true;
 		}
 	}
