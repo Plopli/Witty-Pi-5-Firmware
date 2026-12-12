@@ -670,6 +670,11 @@ static int power_source_polling_mini(uint8_t source) {
             return POWERED_BY_VIN_NO_ACTION;
         }
 
+        if (current_rpi_state != STATE_ON) {
+            power_low_counter = 0;
+            return POWERED_BY_VIN_NO_ACTION;
+        }
+
         power_low_counter++;
 
         if (power_low_counter > MAX_POWER_LOW_COUNTER) {
@@ -727,6 +732,10 @@ int power_source_polling(void) {
                     }
                 } 
                 // Vin is lower than MIN_VIN_MV, or lower than Vlow
+                if (current_rpi_state != STATE_ON) {
+                    power_low_counter = 0;
+                    return POWERED_BY_VIN_NO_ACTION;
+                }
                 power_low_counter ++;
                 if (power_low_counter > MAX_POWER_LOW_COUNTER) {
                     if (!power_confirm_vusb_first_low(vlow)) {
@@ -754,6 +763,10 @@ int power_source_polling(void) {
 				    power_low_counter = 0;
 				    return POWERED_BY_VIN_NO_ACTION;
 				} else {
+				    if (current_rpi_state != STATE_ON) {
+				        power_low_counter = 0;
+				        return POWERED_BY_VIN_NO_ACTION;
+				    }
 				    power_low_counter ++;
 				    if (power_low_counter > MAX_POWER_LOW_COUNTER) {
                         if (!power_confirm_vin_first_low(vlow)) {

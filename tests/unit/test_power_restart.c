@@ -365,6 +365,43 @@ static void test_heartbeat_arrival_clears_pending_missed_heartbeat_flag(void) {
     TEST_ASSERT_EQUAL_UINT8(STATE_ON, current_rpi_state);
 }
 
+static void test_low_voltage_shutdown_blocked_outside_state_on(void) {
+    boot_pi_to_on_state();
+    fake_ps_priority = POWER_SOURCE_PRIORITY_VIN;
+    fake_low_voltage = 110; /* 11.0V */
+    get_vin_mv_fake.return_val = 9500; /* below 11.0V */
+    get_vusb_mv_fake.return_val = 0;
+
+    /* During shutdown (STATE_STOPPING), low VIN must NOT latch vin_recoverable or re-request shutdown */
+    TEST_ASSERT_TRUE(request_shutdown(false, ACTION_REASON_BUTTON_CLICK));
+    TEST_ASSERT_EQUAL_UINT8(STATE_STOPPING, current_rpi_state);
+    for (int i = 0; i < 15; i++) {
+        TEST_ASSERT_NOT_EQUAL(POWER_LOW_SHUTDOWN, power_source_polling());
+    }
+    TEST_ASSERT_FALSE(power_is_vin_recoverable());
+
+    /* Also in STATE_STARTING */
+    power_clear_vin_recoverable();
+    current_rpi_state = STATE_STARTING;
+    for (int i = 0; i < 15; i++) {
+        TEST_ASSERT_NOT_EQUAL(POWER_LOW_SHUTDOWN, power_source_polling());
+    }
+    TEST_ASSERT_FALSE(power_is_vin_recoverable());
+
+    /* Once in STATE_ON, sustained low VIN triggers POWER_LOW_SHUTDOWN and sets vin_recoverable */
+    current_rpi_state = STATE_ON;
+    int rc = POWERED_BY_VIN_NO_ACTION;
+    for (int i = 0; i < 15; i++) {
+        rc = power_source_polling();
+        if (rc == POWER_LOW_SHUTDOWN) {
+            break;
+        }
+    }
+    TEST_ASSERT_EQUAL_INT(POWER_LOW_SHUTDOWN, rc);
+    TEST_ASSERT_TRUE(power_is_vin_recoverable());
+    TEST_ASSERT_EQUAL_UINT8(STATE_STOPPING, current_rpi_state);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_dcdc_enable_in_isr_does_not_sleep);
@@ -378,5 +415,6 @@ int main(void) {
     RUN_TEST(test_pending_ts_alert_blocks_hibernation);
     RUN_TEST(test_heartbeat_missed_is_deferred_out_of_timer_isr);
     RUN_TEST(test_heartbeat_arrival_clears_pending_missed_heartbeat_flag);
+    RUN_TEST(test_low_voltage_shutdown_blocked_outside_state_on);
     return UNITY_END();
 }
