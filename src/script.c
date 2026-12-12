@@ -394,25 +394,23 @@ bool set_alarm_for_action(Action * action) {
 }
 
 
-/**
- * Find future startup and shutdown Action from .skd file
- * 
- * @param path The path of .skd file
- * @param cur_time The current timestamp (total seconds since year 2000)
- * @param startup_first true if find startup Action first, false otherwise
- * @param startup The pointer to startup Action object
- * @param shutdown The pointer to shutdown Action object
- * @return true if both actions are found, false otherwise
- */
-bool find_next_actions_from_skd(const char *path, uint64_t cur_time, bool startup_first, Action *startup, Action *shutdown) {
+static bool find_next_actions_from_skd_ex(const char *path,
+                                         uint64_t cur_time,
+                                         bool startup_first,
+                                         Action *startup,
+                                         bool *has_startup,
+                                         Action *shutdown,
+                                         bool *has_shutdown) {
+    (void)cur_time;
     FIL file;
     FRESULT fr;
     char line_buffer[128];
-    UINT bytes_read;
     bool found_startup = false;
     bool found_shutdown = false;
     int64_t standard_now;
     DstRule rule;
+    if (has_startup) *has_startup = false;
+    if (has_shutdown) *has_shutdown = false;
     if (!dst_get_standard_now(&standard_now) || !dst_get_rule(&rule)) return false;
     int64_t previous_nominal = -1;
     int64_t previous_standard = -1;
@@ -507,8 +505,29 @@ bool find_next_actions_from_skd(const char *path, uint64_t cur_time, bool startu
     }
     
     f_close(&file);
-    
-    return (found_startup && found_shutdown);
+
+    if (has_startup) *has_startup = found_startup;
+    if (has_shutdown) *has_shutdown = found_shutdown;
+    return startup_first ? found_startup : found_shutdown;
+}
+
+
+/**
+ * Find future startup and shutdown Action from .skd file
+ * 
+ * @param path The path of .skd file
+ * @param cur_time The current timestamp (total seconds since year 2000)
+ * @param startup_first true if find startup Action first, false otherwise
+ * @param startup The pointer to startup Action object
+ * @param shutdown The pointer to shutdown Action object
+ * @return true if both actions are found, false otherwise
+ */
+bool find_next_actions_from_skd(const char *path, uint64_t cur_time, bool startup_first, Action *startup, Action *shutdown) {
+    bool has_startup = false;
+    bool has_shutdown = false;
+    find_next_actions_from_skd_ex(
+        path, cur_time, startup_first, startup, &has_startup, shutdown, &has_shutdown);
+    return has_startup && has_shutdown;
 }
 
 
@@ -832,10 +851,11 @@ bool load_script(bool run) {
     
     log_current_rpi_state();
     
-    Action startup;
-    Action shutdown;
+    Action startup = {0};
+    Action shutdown = {0};
+    bool has_startup = false;
+    bool has_shutdown = false;
     bool startup_first = (current_rpi_state == STATE_STOPPING || current_rpi_state == STATE_OFF);
-    bool actions_found = false;
     
     if (file_exists(SKD_SCRIPT_PATH)) {
         // Refresh current time after potentially lengthy conversion.
@@ -844,7 +864,9 @@ bool load_script(bool run) {
             debug_log("Current time is invalid, skip schedule script.\n");
             return false;
         }
-        if (find_next_actions_from_skd(SKD_SCRIPT_PATH, cur_time, startup_first, &startup, &shutdown)) {
+        if (find_next_actions_from_skd_ex(
+                SKD_SCRIPT_PATH, cur_time, startup_first,
+                &startup, &has_startup, &shutdown, &has_shutdown)) {
             debug_log("Found future actions from %s\n", SKD_SCRIPT_PATH);
         } else {
             debug_log("No future action is found in script.\n");
@@ -861,18 +883,32 @@ bool load_script(bool run) {
             debug_log("Can not set alarm for startup action.\n");
             success = false;
         }
-        if (!configure_action(&shutdown)) {
-            debug_log("Can not configure shutdown action.\n");
-            success = false;
+        if (has_shutdown) {
+            if (!configure_action(&shutdown)) {
+                debug_log("Can not configure shutdown action.\n");
+                success = false;
+            }
+        } else {
+            conf_set(CONF_ALARM2_SECOND, 0);
+            conf_set(CONF_ALARM2_MINUTE, 0);
+            conf_set(CONF_ALARM2_HOUR, 0);
+            conf_set(CONF_ALARM2_DAY, 0);
         }
     } else {
         if (!set_alarm_for_action(&shutdown)) {
             debug_log("Can not set alarm for shutdown action.\n");
             success = false;
         }
-        if (!configure_action(&startup)) {
-            debug_log("Can not configure startup action.\n");
-            success = false;
+        if (has_startup) {
+            if (!configure_action(&startup)) {
+                debug_log("Can not configure startup action.\n");
+                success = false;
+            }
+        } else {
+            conf_set(CONF_ALARM1_SECOND, 0);
+            conf_set(CONF_ALARM1_MINUTE, 0);
+            conf_set(CONF_ALARM1_HOUR, 0);
+            conf_set(CONF_ALARM1_DAY, 0);
         }
     }
 	

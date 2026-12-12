@@ -107,6 +107,46 @@ static const char *fake_wpi_data = NULL;
 static size_t fake_wpi_len = 0;
 static char fake_act_out[4096];
 static size_t fake_act_out_len = 0;
+static char fake_skd_lines[8][64];
+static size_t fake_skd_line_count = 0;
+static size_t fake_skd_line_pos = 0;
+static int64_t fake_std_now = 0;
+static uint8_t fake_conf_alarm1_day = 0x99;
+static uint8_t fake_conf_alarm2_day = 0x99;
+
+static int64_t fake_rtc_ts_valid(bool *valid) {
+    if (valid) {
+        *valid = true;
+    }
+    return fake_std_now;
+}
+
+static bool fake_dst_now(int64_t *ts) {
+    *ts = fake_std_now;
+    return true;
+}
+
+static char *fake_f_read_line_skd(char *buf, int len, FIL *fp) {
+    (void)fp;
+    if (fake_skd_line_pos >= fake_skd_line_count) {
+        return NULL;
+    }
+    snprintf(buf, (size_t)len, "%s", fake_skd_lines[fake_skd_line_pos++]);
+    return buf;
+}
+
+static bool fake_conf_set_record(const char *key, uint8_t val) {
+    if (strcmp(key, CONF_ALARM1_DAY) == 0) {
+        fake_conf_alarm1_day = val;
+    } else if (strcmp(key, CONF_ALARM2_DAY) == 0) {
+        fake_conf_alarm2_day = val;
+    }
+    return true;
+}
+
+static bool fake_file_exists_skd(const char *path) {
+    return strcmp(path, SKD_SCRIPT_PATH) == 0;
+}
 
 static FRESULT fake_f_stat_wpi(const char *path, FILINFO *info) {
     (void)path;
@@ -147,6 +187,11 @@ void setUp(void) {
     fake_wpi_len = 0;
     fake_act_out_len = 0;
     fake_act_out[0] = '\0';
+    fake_skd_line_count = 0;
+    fake_skd_line_pos = 0;
+    fake_std_now = 0;
+    fake_conf_alarm1_day = 0x99;
+    fake_conf_alarm2_day = 0x99;
 
     RESET_FAKE(f_open);
     RESET_FAKE(f_close);
@@ -249,11 +294,70 @@ static void test_convert_wpi_to_act_heap_allocates_actions_without_leaks(void) {
     TEST_ASSERT_NOT_NULL(strstr(fake_act_out, "DN 2026-06-01 00:10:00\n"));
 }
 
+static void setup_skd_test_environment(int64_t now_ts, const char *line0) {
+    fake_std_now = now_ts;
+    fake_skd_line_count = 1;
+    fake_skd_line_pos = 0;
+    snprintf(fake_skd_lines[0], sizeof(fake_skd_lines[0]), "%s", line0);
+
+    file_exists_fake.custom_fake = fake_file_exists_skd;
+    rtc_get_timestamp_fake.custom_fake = fake_rtc_ts_valid;
+    dst_get_standard_now_fake.custom_fake = fake_dst_now;
+    f_read_line_fake.custom_fake = fake_f_read_line_skd;
+    conf_set_fake.custom_fake = fake_conf_set_record;
+}
+
+static void test_load_script_schedules_single_remaining_shutdown_action(void) {
+    int64_t now_ts = dst_calendar_seconds(2026, 6, 15, 10, 0, 0);
+    int64_t dn_ts = dst_calendar_seconds(2026, 6, 15, 12, 0, 0);
+    char line[64];
+    snprintf(line, sizeof(line), "D%lld\n", (long long)dn_ts);
+
+    current_rpi_state = STATE_ON;
+    setup_skd_test_environment(now_ts, line);
+
+    TEST_ASSERT_TRUE(load_script(true));
+    TEST_ASSERT_TRUE(is_script_in_use());
+    TEST_ASSERT_EQUAL_HEX8(0x15, fake_conf_alarm2_day);
+    TEST_ASSERT_EQUAL_HEX8(0x00, fake_conf_alarm1_day);
+}
+
+static void test_load_script_schedules_single_remaining_startup_action(void) {
+    int64_t now_ts = dst_calendar_seconds(2026, 6, 15, 10, 0, 0);
+    int64_t up_ts = dst_calendar_seconds(2026, 6, 16, 8, 0, 0);
+    char line[64];
+    snprintf(line, sizeof(line), "U%lld\n", (long long)up_ts);
+
+    current_rpi_state = STATE_OFF;
+    setup_skd_test_environment(now_ts, line);
+
+    TEST_ASSERT_TRUE(load_script(true));
+    TEST_ASSERT_TRUE(is_script_in_use());
+    TEST_ASSERT_EQUAL_HEX8(0x16, fake_conf_alarm1_day);
+    TEST_ASSERT_EQUAL_HEX8(0x00, fake_conf_alarm2_day);
+}
+
+static void test_load_script_returns_false_when_no_future_actions_remain(void) {
+    int64_t now_ts = dst_calendar_seconds(2026, 6, 15, 10, 0, 0);
+    int64_t past_ts = dst_calendar_seconds(2026, 6, 15, 9, 0, 0);
+    char line[64];
+    snprintf(line, sizeof(line), "D%lld\n", (long long)past_ts);
+
+    current_rpi_state = STATE_ON;
+    setup_skd_test_environment(now_ts, line);
+
+    TEST_ASSERT_FALSE(load_script(true));
+    TEST_ASSERT_FALSE(is_script_in_use());
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_str_to_datetime_validates_calendar_ranges);
     RUN_TEST(test_parse_wpi_script_rejects_zero_period_and_inverted_bounds);
     RUN_TEST(test_parse_wpi_script_skips_10_years_of_1s_cycles_in_o1_time);
     RUN_TEST(test_convert_wpi_to_act_heap_allocates_actions_without_leaks);
+    RUN_TEST(test_load_script_schedules_single_remaining_shutdown_action);
+    RUN_TEST(test_load_script_schedules_single_remaining_startup_action);
+    RUN_TEST(test_load_script_returns_false_when_no_future_actions_remain);
     return UNITY_END();
 }
