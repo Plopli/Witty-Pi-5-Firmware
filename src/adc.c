@@ -1,5 +1,6 @@
 #include <hardware/adc.h>
 #include <hardware/structs/adc.h>
+#include <hardware/sync.h>
 #include <stdint.h>
 
 #include "adc.h"
@@ -28,6 +29,7 @@ static uint16_t adc_read_trimmed_mean9(uint8_t channel) {
     uint16_t samples[ADC_FILTER_SAMPLE_COUNT];
     uint8_t errors[ADC_FILTER_SAMPLE_COUNT];
 
+    uint32_t irq_state = save_and_disable_interrupts();
     adc_select_input(channel);
 
     // On RP2350, the atomic SET alias is 0x2000 bytes above the CS register.
@@ -38,6 +40,7 @@ static uint16_t adc_read_trimmed_mean9(uint8_t channel) {
     wp5_adc_convert5_start2(errors, cs_set_alias, cs, samples);
     wp5_adc_convert5_start2(errors + 5, cs_set_alias, cs, samples + 5);
     wp5_adc_convert5_start2(errors + 10, cs_set_alias, cs, samples + 10);
+    restore_interrupts(irq_state);
 
     // Sort the 15 samples in place. No dynamic allocation is required.
     for (uint32_t i = 1; i < ADC_FILTER_SAMPLE_COUNT; ++i) {

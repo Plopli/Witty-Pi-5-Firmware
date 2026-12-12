@@ -160,3 +160,8 @@ add_wp5_unit_test(unit_rtc
     unit/test_rtc.c
     ${WP5_SRC_DIR}/rtc.c
 )
+
+add_wp5_unit_test(unit_adc
+    unit/test_adc.c
+    ${WP5_SRC_DIR}/adc.c
+)
