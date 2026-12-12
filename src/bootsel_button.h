@@ -9,10 +9,11 @@
 #include "gpio.h"
 
 
-#define BOOTSEL_LONG_PRESS_THRESHOLD	20000
+#define BOOTSEL_POLL_INTERVAL_US        20000u
+#define BOOTSEL_LONG_PRESS_MS           3000u
 
 
-bool __no_inline_not_in_flash_func(bb_get_bootsel_button)(void) {
+static bool __no_inline_not_in_flash_func(bb_get_bootsel_button)(void) {
   const uint CS_PIN_INDEX = 1;
 
   // Must disable interrupts, as interrupt handlers may be in flash, and we
@@ -46,15 +47,24 @@ bool __no_inline_not_in_flash_func(bb_get_bootsel_button)(void) {
 
 
 static void check_bootsel_button(gpio_event_callback_t up, gpio_event_callback_t down, gpio_event_callback_t long_pressed) {
-    static bool last_status = false;
-    static int count = 0;
-    static uint64_t long_push = 0;
+    static bool poll_initialized = false;
+    static absolute_time_t next_poll_time;
+    static bool last_status = true;
+    static bool press_active = false;
+    static bool long_press_fired = false;
+    static absolute_time_t long_press_deadline;
+
+    if (poll_initialized && !time_reached(next_poll_time)) {
+        return;
+    }
+    poll_initialized = true;
+    next_poll_time = make_timeout_time_us(BOOTSEL_POLL_INTERVAL_US);
 
     bool button = bb_get_bootsel_button();
     if (last_status != button && button) {  // Release BOOTSEL button
-		if (up) {
-		    up();
-		}
+        if (up) {
+            up();
+        }
     } else if (last_status != button && !button) { // Push BOOTSEL button
         if (down) {
             down();
@@ -63,16 +73,19 @@ static void check_bootsel_button(gpio_event_callback_t up, gpio_event_callback_t
     last_status = button;
 
     if (!button) {
-        long_push++;
-    } else {
-        long_push = 0;
-    }
-    if (long_push > BOOTSEL_LONG_PRESS_THRESHOLD) { // Long-push BOOTSEL button
-        count = 0;
-        long_push = 0;
-        if (long_pressed) {
-            long_pressed();
+        if (!press_active) {
+            press_active = true;
+            long_press_fired = false;
+            long_press_deadline = make_timeout_time_ms(BOOTSEL_LONG_PRESS_MS);
+        } else if (!long_press_fired && time_reached(long_press_deadline)) {
+            long_press_fired = true;
+            if (long_pressed) {
+                long_pressed();
+            }
         }
+    } else {
+        press_active = false;
+        long_press_fired = false;
     }
 }
 
