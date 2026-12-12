@@ -171,12 +171,18 @@ int32_t tud_msc_write10_cb(uint8_t lun, uint32_t lba, uint32_t offset, uint8_t* 
         return -1;
     }
 
-    if (is_fatfs_mounted()) {
-        unmount_fatfs();  // unmount the FS
-        mount_fatfs();    // mount the FS again
+    bool was_mounted = is_fatfs_mounted();
+    if (was_mounted) {
+        unmount_fatfs();
     }
 
-    if (!flash_fatfs_write_offset(lba, offset, buffer, bufsize)) {
+    bool ok = flash_fatfs_write_offset(lba, offset, buffer, bufsize);
+
+    if (was_mounted) {
+        mount_fatfs();
+    }
+
+    if (!ok) {
         return -1;
     }
 

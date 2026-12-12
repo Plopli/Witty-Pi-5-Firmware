@@ -112,6 +112,36 @@ static void test_zero_length_transfer_at_valid_lba_succeeds(void) {
     TEST_ASSERT_EQUAL_UINT(1, flash_fatfs_read_offset_fake.call_count);
 }
 
+static void test_write10_unmounts_before_and_remounts_after_flash_write(void) {
+    uint8_t buf[64] = {0x11};
+    is_fatfs_mounted_fake.return_val = true;
+    unmount_fatfs_fake.return_val = true;
+    mount_fatfs_fake.return_val = true;
+
+    int32_t rc = tud_msc_write10_cb(0, 2, 0, buf, sizeof(buf));
+
+    TEST_ASSERT_EQUAL_INT32(64, rc);
+    TEST_ASSERT_EQUAL_UINT(1, unmount_fatfs_fake.call_count);
+    TEST_ASSERT_EQUAL_UINT(1, flash_fatfs_write_offset_fake.call_count);
+    TEST_ASSERT_EQUAL_UINT(1, mount_fatfs_fake.call_count);
+    TEST_ASSERT_EQUAL_PTR((void *)is_fatfs_mounted, fff.call_history[0]);
+    TEST_ASSERT_EQUAL_PTR((void *)unmount_fatfs, fff.call_history[1]);
+    TEST_ASSERT_EQUAL_PTR((void *)flash_fatfs_write_offset, fff.call_history[2]);
+    TEST_ASSERT_EQUAL_PTR((void *)mount_fatfs, fff.call_history[3]);
+}
+
+static void test_write10_skips_unmount_remount_when_fatfs_unmounted(void) {
+    uint8_t buf[64] = {0x22};
+    is_fatfs_mounted_fake.return_val = false;
+
+    int32_t rc = tud_msc_write10_cb(0, 2, 0, buf, sizeof(buf));
+
+    TEST_ASSERT_EQUAL_INT32(64, rc);
+    TEST_ASSERT_EQUAL_UINT(0, unmount_fatfs_fake.call_count);
+    TEST_ASSERT_EQUAL_UINT(0, mount_fatfs_fake.call_count);
+    TEST_ASSERT_EQUAL_UINT(1, flash_fatfs_write_offset_fake.call_count);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_read10_forwards_nonzero_offset);
@@ -119,5 +149,7 @@ int main(void) {
     RUN_TEST(test_read_and_write_reject_multi_sector_end_of_disk_oob);
     RUN_TEST(test_read_and_write_reject_offset_overflow_and_oob);
     RUN_TEST(test_zero_length_transfer_at_valid_lba_succeeds);
+    RUN_TEST(test_write10_unmounts_before_and_remounts_after_flash_write);
+    RUN_TEST(test_write10_skips_unmount_remount_when_fatfs_unmounted);
     return UNITY_END();
 }
