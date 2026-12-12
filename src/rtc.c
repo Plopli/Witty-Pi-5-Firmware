@@ -410,6 +410,11 @@ void rtc_init(gpio_event_callback_t callback) {
 }
 
 
+static bool is_valid_bcd(uint8_t b) {
+    return ((b & 0x0Fu) <= 9u) && (((b >> 4) & 0x0Fu) <= 9u);
+}
+
+
 /**
  * Get RTC time
  *
@@ -420,18 +425,30 @@ bool rtc_get_time(DateTime *dt) {
     if (!dt) {
         return false;
     }
-    uint8_t reg[7];
-    i2c_read_from_slave(RX8025_ADDRESS, RX8025_SECONDS, reg, 7);
-    
+    uint8_t reg[7] = {0};
+    if (i2c_read_from_slave(RX8025_ADDRESS, RX8025_SECONDS, reg, 7) != 7) {
+        return false;
+    }
+
+    bool bcd_valid = (
+        is_valid_bcd(reg[RX8025_SECONDS])
+     && is_valid_bcd(reg[RX8025_MINUTES])
+     && is_valid_bcd(reg[RX8025_HOURS])
+     && is_valid_bcd(reg[RX8025_DAY])
+     && is_valid_bcd(reg[RX8025_MONTH])
+     && is_valid_bcd(reg[RX8025_YEAR])
+    );
+
     reg[RX8025_SECONDS] = bcd_to_dec(reg[RX8025_SECONDS]);
     reg[RX8025_MINUTES] = bcd_to_dec(reg[RX8025_MINUTES]);
     reg[RX8025_HOURS] = bcd_to_dec(reg[RX8025_HOURS]);
     reg[RX8025_DAY] = bcd_to_dec(reg[RX8025_DAY]);
     reg[RX8025_MONTH] = bcd_to_dec(reg[RX8025_MONTH]);
     reg[RX8025_YEAR] = bcd_to_dec(reg[RX8025_YEAR]);
-    
+
     bool valid = (
-        reg[RX8025_SECONDS] < 60
+        bcd_valid
+     && reg[RX8025_SECONDS] < 60
      && reg[RX8025_MINUTES] < 60
      && reg[RX8025_HOURS] < 24
      && is_pow_2(reg[RX8025_WEEKDAY]) && reg[RX8025_WEEKDAY] <= 0x40
@@ -475,7 +492,7 @@ int64_t rtc_get_timestamp(bool *valid) {
  * @return true if set successfully, otherwise false
  */
 bool rtc_set_time(DateTime *dt) {
-    if (!dt) {
+    if (!dt || dt->year < 2000 || dt->year > 2099) {
         return false;
     }
 
@@ -488,7 +505,7 @@ bool rtc_set_time(DateTime *dt) {
     reg[RX8025_SECONDS] = dec_to_bcd(dt->sec);
     reg[RX8025_WEEKDAY] = BIT_VALUE(dec_to_bcd(dt->wday));
 
-    if (i2c_write_to_slave(RX8025_ADDRESS, RX8025_SECONDS, reg, 7)) {
+    if (i2c_write_to_slave(RX8025_ADDRESS, RX8025_SECONDS, reg, 7) == 7) {
 		rtc_sync_powman_timer();
 		return true;
 	}

@@ -16,6 +16,7 @@
 #include "main.h"
 #include "log.h"
 #include "util.h"
+#include "pico/error.h"
 
 DEFINE_FFF_GLOBALS;
 
@@ -160,11 +161,54 @@ static void test_can_cur_time_turn_off_rpi_returns_false_when_state_on(void) {
     TEST_ASSERT_FALSE(can_cur_time_turn_off_rpi());
 }
 
+static void test_rtc_get_time_rejects_i2c_error_short_read_and_bad_bcd(void) {
+    DateTime dt = {0};
+
+    RESET_FAKE(i2c_read_from_slave);
+    i2c_read_from_slave_fake.return_val = PICO_ERROR_GENERIC;
+    TEST_ASSERT_FALSE(rtc_get_time(&dt));
+
+    i2c_read_from_slave_fake.return_val = 3;
+    TEST_ASSERT_FALSE(rtc_get_time(&dt));
+
+    i2c_read_from_slave_fake.custom_fake = fake_rtc_i2c_read;
+    fake_rtc_regs[0] = 0x0F; /* invalid BCD nibble (0x0F) */
+    TEST_ASSERT_FALSE(rtc_get_time(&dt));
+
+    fake_rtc_regs[0] = 0x59;
+    TEST_ASSERT_TRUE(rtc_get_time(&dt));
+    TEST_ASSERT_EQUAL_INT(2026, dt.year);
+    TEST_ASSERT_EQUAL_INT(6, dt.month);
+    TEST_ASSERT_EQUAL_INT(15, dt.day);
+    TEST_ASSERT_EQUAL_INT(8, dt.hour);
+    TEST_ASSERT_EQUAL_INT(0, dt.min);
+    TEST_ASSERT_EQUAL_INT(59, dt.sec);
+}
+
+static void test_rtc_set_time_requires_7_bytes_written_and_valid_year(void) {
+    DateTime dt = {2026, 6, 15, 8, 30, 45, 1};
+
+    i2c_write_to_slave_fake.return_val = PICO_ERROR_GENERIC;
+    TEST_ASSERT_FALSE(rtc_set_time(&dt));
+
+    i2c_write_to_slave_fake.return_val = 0;
+    TEST_ASSERT_FALSE(rtc_set_time(&dt));
+
+    i2c_write_to_slave_fake.return_val = 7;
+    dt.year = 1999;
+    TEST_ASSERT_FALSE(rtc_set_time(&dt));
+
+    dt.year = 2026;
+    TEST_ASSERT_TRUE(rtc_set_time(&dt));
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_can_cur_time_turn_off_rpi_returns_false_when_alarm_unconfigured);
     RUN_TEST(test_can_cur_time_turn_off_rpi_returns_false_when_scheduled_time_invalid);
     RUN_TEST(test_can_cur_time_turn_off_rpi_uses_standard_timeline_with_dst);
     RUN_TEST(test_can_cur_time_turn_off_rpi_returns_false_when_state_on);
+    RUN_TEST(test_rtc_get_time_rejects_i2c_error_short_read_and_bad_bcd);
+    RUN_TEST(test_rtc_set_time_requires_7_bytes_written_and_valid_year);
     return UNITY_END();
 }
