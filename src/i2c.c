@@ -134,8 +134,10 @@ const char *dir_names[DIRECTORY_COUNT + 1] = {
 };
 
 uint64_t heartbeat_update_time = 0;
+static bool heartbeat_seen = false;
 
 static volatile uint64_t last_external_i2c_active_time = 0;
+static volatile bool external_i2c_seen_activity = false;
 
 static bool external_i2c_slave_active = false;
 static uint8_t active_i2c_slave_address = I2C_SLAVE_ADDR;
@@ -1060,7 +1062,8 @@ uint8_t get_read_only_register(uint8_t index) {
 static void i2c_slave_handler(i2c_inst_t *i2c, i2c_slave_event_t event) {
     switch (event) {
     case I2C_SLAVE_RECEIVE: // Master has written some data to this slave device
-        last_external_i2c_active_time = powman_timer_get_ms();
+        last_external_i2c_active_time = time_us_64() / 1000u;
+        external_i2c_seen_activity = true;
         if (i2c_index == -1) {
             // Master writes register index
 			i2c_index = i2c_read_byte_raw(i2c);
@@ -1151,7 +1154,8 @@ static void i2c_slave_handler(i2c_inst_t *i2c, i2c_slave_event_t event) {
         }
         break;
     case I2C_SLAVE_REQUEST: // Master is requesting data from this slave device
-        last_external_i2c_active_time = powman_timer_get_ms();
+        last_external_i2c_active_time = time_us_64() / 1000u;
+        external_i2c_seen_activity = true;
         busy_wait_us_32(7);
         uint8_t data = 0x00;
         
@@ -1174,8 +1178,9 @@ static void i2c_slave_handler(i2c_inst_t *i2c, i2c_slave_event_t event) {
 		        data = i2c_admin_reg[i2c_index - I2C_ADMIN_FIRST];
 		    }
 		    if (i2c_index == I2C_ADMIN_SHUTDOWN) {   // Master polls shutdown request / implicitly sends heartbeat
-		        uint64_t ts = powman_timer_get_ms();
-		        if (ts - heartbeat_update_time > 500) {
+		        uint64_t ts = time_us_64() / 1000u;
+		        if (!heartbeat_seen || (ts >= heartbeat_update_time && ts - heartbeat_update_time > 500)) {
+		            heartbeat_seen = true;
 		            heartbeat_update_time = ts;
 			        i2c_admin_reg[I2C_ADMIN_HEARTBEAT - I2C_ADMIN_FIRST] ++;
 			        reset_heatbeat_checking_timer();
@@ -1190,7 +1195,8 @@ static void i2c_slave_handler(i2c_inst_t *i2c, i2c_slave_event_t event) {
         i2c_index = -1;
         break;
     case I2C_SLAVE_FINISH: // Master has signalled Stop / Restart
-        last_external_i2c_active_time = powman_timer_get_ms();
+        last_external_i2c_active_time = time_us_64() / 1000u;
+        external_i2c_seen_activity = true;
         i2c_index = -1;
         break;
     default:
@@ -1219,6 +1225,10 @@ void i2c_devices_init(void) {
     admin_cmd = (AdminCommandPending){0};
     pending_external_shutdown_req = 0;
     external_i2c_pause_depth = 0;
+    heartbeat_update_time = 0;
+    heartbeat_seen = false;
+    last_external_i2c_active_time = 0;
+    external_i2c_seen_activity = false;
 
     // Initialize I2C master device
     gpio_init(I2C_MASTER_SDA_PIN);
@@ -1553,7 +1563,8 @@ void i2c_external_slave_resume(void) {
      * becomes available again. Time spent while the slave was paused
      * must not count as bus idle time.
      */
-    last_external_i2c_active_time = powman_timer_get_ms();
+    last_external_i2c_active_time = time_us_64() / 1000u;
+    external_i2c_seen_activity = true;
 
     restore_interrupts(irq_state);
 }
@@ -1565,13 +1576,14 @@ void i2c_external_slave_resume(void) {
  */
 bool i2c_external_slave_is_quiet(uint32_t quiet_ms) {
     uint32_t irq_state = save_and_disable_interrupts();
+    bool seen = external_i2c_seen_activity;
     uint64_t last = last_external_i2c_active_time;
-    uint64_t now = powman_timer_get_ms();
     restore_interrupts(irq_state);
-    if (last == 0) {
+    if (!seen) {
         return true;
     }
-    return now - last >= quiet_ms;
+    uint64_t now = time_us_64() / 1000u;
+    return (now >= last) && ((now - last) >= quiet_ms);
 }
 
 

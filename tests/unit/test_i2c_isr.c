@@ -477,6 +477,43 @@ static void test_admin_dir_and_upload_ignored_while_command_pending(void) {
     TEST_ASSERT_EQUAL_UINT8(2, simulate_i2c_read_reg(I2C_ADMIN_DIR));
 }
 
+static void test_i2c_quiet_timing_is_monotonic_across_powman_dst_rollback(void) {
+    TEST_ASSERT_TRUE(i2c_external_slave_is_quiet(10));
+
+    mock_pico_set_time_us(10000000ULL); /* 10s monotonic */
+    mock_pico_set_powman_ms(10000000ULL);
+    (void)simulate_i2c_read_reg(I2C_FW_ID);
+
+    TEST_ASSERT_FALSE(i2c_external_slave_is_quiet(50));
+
+    /* Simulate 1-hour autumn DST rollback in POWMAN wall clock without advancing boot time */
+    mock_pico_set_powman_ms(10000000ULL - 3600000ULL);
+    TEST_ASSERT_FALSE(i2c_external_slave_is_quiet(50));
+
+    /* Advancing monotonic boot time by 60ms marks bus quiet */
+    mock_pico_advance_time_us(60000ULL);
+    TEST_ASSERT_TRUE(i2c_external_slave_is_quiet(50));
+}
+
+static void test_heartbeat_throttle_is_monotonic_across_powman_dst_rollback(void) {
+    mock_pico_set_time_us(100000ULL); /* 100ms after boot */
+    mock_pico_set_powman_ms(5000000ULL);
+
+    (void)simulate_i2c_read_reg(I2C_ADMIN_SHUTDOWN);
+    TEST_ASSERT_EQUAL_UINT(1, reset_heatbeat_checking_timer_fake.call_count);
+
+    /* Within 500ms monotonic window, even if POWMAN rolls backwards by 1h, must be throttled */
+    mock_pico_set_powman_ms(5000000ULL - 3600000ULL);
+    mock_pico_advance_time_us(200000ULL); /* +200ms */
+    (void)simulate_i2c_read_reg(I2C_ADMIN_SHUTDOWN);
+    TEST_ASSERT_EQUAL_UINT(1, reset_heatbeat_checking_timer_fake.call_count);
+
+    /* Past 500ms monotonic window -> second heartbeat accepted */
+    mock_pico_advance_time_us(400000ULL); /* +400ms (total +600ms) */
+    (void)simulate_i2c_read_reg(I2C_ADMIN_SHUTDOWN);
+    TEST_ASSERT_EQUAL_UINT(2, reset_heatbeat_checking_timer_fake.call_count);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_i2c_slave_request_in_isr_uses_busy_wait_not_sleep);
@@ -497,5 +534,7 @@ int main(void) {
     RUN_TEST(test_i2c_finish_resets_index_so_single_byte_probe_cannot_desync_writes);
     RUN_TEST(test_i2c_repeated_start_read_after_finish_uses_cached_index);
     RUN_TEST(test_admin_dir_and_upload_ignored_while_command_pending);
+    RUN_TEST(test_i2c_quiet_timing_is_monotonic_across_powman_dst_rollback);
+    RUN_TEST(test_heartbeat_throttle_is_monotonic_across_powman_dst_rollback);
     return UNITY_END();
 }
