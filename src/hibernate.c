@@ -354,6 +354,7 @@ int hibernate_enter(void) {
 
     bool valid_state = powman_configure_wakeup_state(off_state, on_state);
     if (!valid_state) {
+        powman_hw->scratch[HIBERNATE_SCRATCH_CONTEXT] = 0;
         return PICO_ERROR_INVALID_STATE;
     }
 
@@ -374,6 +375,8 @@ int hibernate_enter(void) {
         hibernating = false;
         powman_hw->scratch[HIBERNATE_SCRATCH_CONTEXT] = 0;
         hibernate_restore_i2c_bus();
+        stdio_init_all();
+        tud_connect();
         return rc;
     }
 

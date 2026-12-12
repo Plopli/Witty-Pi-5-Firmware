@@ -581,6 +581,7 @@ __attribute__((weak)) void stdio_set_driver_enabled(stdio_driver_t *driver, bool
 __attribute__((weak)) void board_init(void) {}
 __attribute__((weak)) bool tud_init(uint8_t rhport) { (void)rhport; return true; }
 __attribute__((weak)) void tud_task(void) {}
+__attribute__((weak)) bool tud_connect(void) { return true; }
 __attribute__((weak)) bool tud_disconnect(void) { return true; }
 __attribute__((weak)) bool tud_msc_start_stop_cb(uint8_t lun, uint8_t power_condition, bool start, bool load_eject) {
     (void)lun;

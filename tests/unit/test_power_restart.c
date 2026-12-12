@@ -7,6 +7,9 @@
 #include "fff.h"
 #include "mock_pico.h"
 #include "pico/error.h"
+#include "pico/stdio.h"
+#include "hardware/powman.h"
+#include "tusb.h"
 
 #include "power.h"
 #include "hibernate.h"
@@ -62,6 +65,8 @@ FAKE_VALUE_FUNC(bool, is_log_saving_to_file);
 FAKE_VOID_FUNC(save_logs_to_file);
 FAKE_VALUE_FUNC(bool, button_has_pending_event);
 FAKE_VALUE_FUNC(bool, ts_has_pending_alert);
+FAKE_VOID_FUNC(stdio_init_all);
+FAKE_VALUE_FUNC(bool, tud_connect);
 
 /* Configurable conf_get stub */
 static uint8_t fake_ps_priority;
@@ -124,6 +129,8 @@ void setUp(void) {
     RESET_FAKE(save_logs_to_file);
     RESET_FAKE(button_has_pending_event);
     RESET_FAKE(ts_has_pending_alert);
+    RESET_FAKE(stdio_init_all);
+    RESET_FAKE(tud_connect);
     FFF_RESET_HISTORY();
 
     fake_ps_priority = POWER_SOURCE_PRIORITY_VUSB;
@@ -402,6 +409,27 @@ static void test_low_voltage_shutdown_blocked_outside_state_on(void) {
     TEST_ASSERT_EQUAL_UINT8(STATE_STOPPING, current_rpi_state);
 }
 
+static void test_hibernate_clears_scratch_when_configure_wakeup_state_fails(void) {
+    mock_pico_set_powman_configure_valid(false);
+
+    int rc = hibernate_enter();
+
+    TEST_ASSERT_EQUAL_INT(PICO_ERROR_INVALID_STATE, rc);
+    TEST_ASSERT_EQUAL_HEX32(0u, powman_hw->scratch[0]);
+}
+
+static void test_hibernate_restores_stdio_and_usb_when_set_power_state_fails(void) {
+    mock_pico_set_powman_set_power_state_rc(PICO_ERROR_GENERIC);
+    tud_connect_fake.return_val = true;
+
+    int rc = hibernate_enter();
+
+    TEST_ASSERT_EQUAL_INT(PICO_ERROR_GENERIC, rc);
+    TEST_ASSERT_EQUAL_HEX32(0u, powman_hw->scratch[0]);
+    TEST_ASSERT_EQUAL_UINT(1, stdio_init_all_fake.call_count);
+    TEST_ASSERT_EQUAL_UINT(1, tud_connect_fake.call_count);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_dcdc_enable_in_isr_does_not_sleep);
@@ -416,5 +444,7 @@ int main(void) {
     RUN_TEST(test_heartbeat_missed_is_deferred_out_of_timer_isr);
     RUN_TEST(test_heartbeat_arrival_clears_pending_missed_heartbeat_flag);
     RUN_TEST(test_low_voltage_shutdown_blocked_outside_state_on);
+    RUN_TEST(test_hibernate_clears_scratch_when_configure_wakeup_state_fails);
+    RUN_TEST(test_hibernate_restores_stdio_and_usb_when_set_power_state_fails);
     return UNITY_END();
 }
