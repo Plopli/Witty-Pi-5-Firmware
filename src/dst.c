@@ -157,15 +157,29 @@ bool dst_configured_alarm_ready(bool allow_overdue) {
     if (!valid) return false;
     DateTime date;
     timestamp_to_datetime(local_now, &date);
-    if (day > get_days_in_month(date.year, date.month)) return false;
-    int64_t nominal = dst_calendar_seconds(date.year, date.month, day, hour, min, sec);
-    int64_t due = dst_local_to_standard(&rule, nominal);
-    /* The RX8025 compares calendar minutes. Comparing a 0..59 second
-     * window instead would incorrectly fire an action in the PREVIOUS
-     * minute (e.g. 03:05:05 for a 03:06:00 shutdown). */
-    if (due / 60 == std_now / 60) return true;
-    /* Only tolerate a short delay AFTER the scheduled second, never before. */
-    return allow_overdue && std_now >= due && std_now - due <= 5;
+    for (int delta = -1; delta <= 1; delta++) {
+        int y = date.year;
+        int m = date.month + delta;
+        if (m < 1) {
+            m = 12;
+            y--;
+        } else if (m > 12) {
+            m = 1;
+            y++;
+        }
+        if (y < 2000 || y > 2099 || day > get_days_in_month(y, m)) {
+            continue;
+        }
+        int64_t nominal = dst_calendar_seconds(y, m, day, hour, min, sec);
+        int64_t due = dst_local_to_standard(&rule, nominal);
+        /* The RX8025 compares calendar minutes. Comparing a 0..59 second
+         * window instead would incorrectly fire an action in the PREVIOUS
+         * minute (e.g. 03:05:05 for a 03:06:00 shutdown). */
+        if (due / 60 == std_now / 60) return true;
+        /* Only tolerate a short delay AFTER the scheduled second, never before. */
+        if (allow_overdue && std_now >= due && std_now - due <= 5) return true;
+    }
+    return false;
 }
 
 void dst_schedule_active_check(void) {
