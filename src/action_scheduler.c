@@ -24,6 +24,8 @@ static volatile bool startup_alarm_due = false;
 static volatile bool retry_over_temp_due = false;
 static volatile bool retry_below_temp_due = false;
 static volatile bool voltage_check_due = false;
+static bool default_on_pending = false;
+static absolute_time_t default_on_deadline;
 
 static int64_t shutdown_alarm_callback(alarm_id_t id, void *user_data) {
     (void)user_data;
@@ -92,6 +94,7 @@ void action_scheduler_init(void) {
     retry_over_temp_due = false;
     retry_below_temp_due = false;
     voltage_check_due = false;
+    default_on_pending = false;
     restore_interrupts(irq_state);
 
     if (old_shutdown >= 0) cancel_alarm(old_shutdown);
@@ -113,9 +116,24 @@ void action_scheduler_start_voltage_check(void) {
     voltage_check_alarm_id = add_alarm_in_us(VOLTAGE_CHECK_INTERVAL_US, voltage_check_callback, NULL, true);
 }
 
+void action_scheduler_arm_default_on(uint8_t delay_seconds) {
+    if (delay_seconds == 255 || current_rpi_state != STATE_OFF) {
+        default_on_pending = false;
+        return;
+    }
+    if (delay_seconds == 0) {
+        default_on_pending = false;
+        debug_log("Raspberry Pi is turned on because \"Default ON\" is set.\n");
+        request_startup(ACTION_REASON_POWER_CONNECTED);
+        return;
+    }
+    default_on_pending = true;
+    default_on_deadline = make_timeout_time_ms((uint32_t)delay_seconds * 1000u);
+}
+
 bool action_scheduler_has_pending_startup(void) {
     uint32_t irq_state = save_and_disable_interrupts();
-    bool pending = (startup_alarm_id >= 0) || startup_alarm_due;
+    bool pending = (startup_alarm_id >= 0) || startup_alarm_due || default_on_pending;
     restore_interrupts(irq_state);
     return pending;
 }
@@ -262,6 +280,16 @@ void action_scheduler_process_task(void) {
 
     if (do_retry_below) {
         perform_temp_action(TEMP_ACTION_STARTUP, true, true);
+    }
+
+    if (default_on_pending) {
+        if (current_rpi_state != STATE_OFF) {
+            default_on_pending = false;
+        } else if (time_reached(default_on_deadline)) {
+            default_on_pending = false;
+            debug_log("Raspberry Pi is turned on because \"Default ON\" is set.\n");
+            request_startup(ACTION_REASON_POWER_CONNECTED);
+        }
     }
 
     if (do_voltage) {

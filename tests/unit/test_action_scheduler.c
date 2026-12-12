@@ -226,6 +226,52 @@ static void test_new_rtc_alarm_clears_previous_pending_flags(void) {
     TEST_ASSERT_EQUAL_UINT(1, request_shutdown_fake.call_count);
 }
 
+static void test_default_on_immediate_and_disabled_modes(void) {
+    action_scheduler_arm_default_on(255);
+    TEST_ASSERT_FALSE(action_scheduler_has_pending_startup());
+    TEST_ASSERT_EQUAL_UINT(0, request_startup_fake.call_count);
+
+    action_scheduler_arm_default_on(0);
+    TEST_ASSERT_FALSE(action_scheduler_has_pending_startup());
+    TEST_ASSERT_EQUAL_UINT(1, request_startup_fake.call_count);
+    TEST_ASSERT_EQUAL_UINT8(ACTION_REASON_POWER_CONNECTED, request_startup_fake.arg0_val);
+}
+
+static void test_default_on_countdown_is_non_blocking_and_fires_at_deadline(void) {
+    uint64_t slept_before = mock_pico_get_sleep_us_total();
+
+    action_scheduler_arm_default_on(5);
+
+    TEST_ASSERT_EQUAL_UINT64(slept_before, mock_pico_get_sleep_us_total());
+    TEST_ASSERT_TRUE(action_scheduler_has_pending_startup());
+    TEST_ASSERT_EQUAL_UINT(0, request_startup_fake.call_count);
+
+    mock_pico_advance_time_us(4999000ULL);
+    action_scheduler_process_task();
+    TEST_ASSERT_TRUE(action_scheduler_has_pending_startup());
+    TEST_ASSERT_EQUAL_UINT(0, request_startup_fake.call_count);
+
+    mock_pico_advance_time_us(1000ULL);
+    action_scheduler_process_task();
+    TEST_ASSERT_FALSE(action_scheduler_has_pending_startup());
+    TEST_ASSERT_EQUAL_UINT(1, request_startup_fake.call_count);
+    TEST_ASSERT_EQUAL_UINT8(ACTION_REASON_POWER_CONNECTED, request_startup_fake.arg0_val);
+}
+
+static void test_default_on_cancels_when_rpi_leaves_state_off(void) {
+    action_scheduler_arm_default_on(5);
+    TEST_ASSERT_TRUE(action_scheduler_has_pending_startup());
+
+    current_rpi_state = STATE_ON;
+    mock_pico_advance_time_us(1000000ULL);
+    action_scheduler_process_task();
+
+    TEST_ASSERT_FALSE(action_scheduler_has_pending_startup());
+    mock_pico_advance_time_us(5000000ULL);
+    action_scheduler_process_task();
+    TEST_ASSERT_EQUAL_UINT(0, request_startup_fake.call_count);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_scheduled_shutdown_is_deferred_out_of_timer_isr);
@@ -234,5 +280,8 @@ int main(void) {
     RUN_TEST(test_temp_startup_retry_is_deferred_out_of_timer_isr);
     RUN_TEST(test_voltage_check_is_deferred_and_cancels_postponed_retry);
     RUN_TEST(test_new_rtc_alarm_clears_previous_pending_flags);
+    RUN_TEST(test_default_on_immediate_and_disabled_modes);
+    RUN_TEST(test_default_on_countdown_is_non_blocking_and_fires_at_deadline);
+    RUN_TEST(test_default_on_cancels_when_rpi_leaves_state_off);
     return UNITY_END();
 }

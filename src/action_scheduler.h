@@ -21,6 +21,11 @@ void action_scheduler_start_voltage_check(void);
 void action_scheduler_process_task(void);
 
 /**
+ * Arm a non-blocking "Default ON" startup countdown (255=disabled, 0=immediate)
+ */
+void action_scheduler_arm_default_on(uint8_t delay_seconds);
+
+/**
  * Check whether an RTC startup alarm countdown or dispatch is pending
  *
  * @return true while waiting for a scheduled startup alarm to run

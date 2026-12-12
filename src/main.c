@@ -352,12 +352,10 @@ int main() {
     bool auto_start = false;
 	const char * reason = NULL;
 
-    // If device is newly powered and "Default ON" is configured, turn Raspberry Pi on
+    // If device is newly powered and "Default ON" is configured, arm non-blocking startup countdown
 	uint8_t default_on = conf_get(CONF_DEFAULT_ON_DELAY);
 	if (!resumed_from_hibernate && default_on != 255 && current_rpi_state == STATE_OFF) {
-		sleep_ms((uint16_t)default_on * 1000);
-		debug_log("Raspberry Pi is turned on because \"Default ON\" is set.\n");
-        request_startup(ACTION_REASON_POWER_CONNECTED);
+		action_scheduler_arm_default_on(default_on);
 	}
 
     // A pulse wake can reach its RTC alarm just after the failed sleep check.
