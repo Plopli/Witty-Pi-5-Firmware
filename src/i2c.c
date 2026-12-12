@@ -442,12 +442,22 @@ bool i2c_unpack_filename(const uint8_t *input, size_t input_len, char *output, s
 
 // Apply the schedule script
 bool apply_schedule_script(int dir, char* filename) {
-    if (dir <= 0 || dir > DIRECTORY_COUNT) {
+    if (dir <= 0 || dir > DIRECTORY_COUNT || filename == NULL || filename[0] == '\0') {
+        return false;
+    }
+
+    if (strchr(filename, '/') != NULL || strchr(filename, '\\') != NULL ||
+        strcmp(filename, ".") == 0 || strcmp(filename, "..") == 0) {
+        debug_log("Rejected unsafe script filename: %s\n", filename);
         return false;
     }
 
     char buf[256];
-    snprintf(buf, sizeof(buf), "%s/%s", dir_names[dir], filename);
+    int n = snprintf(buf, sizeof(buf), "%s/%s", dir_names[dir], filename);
+    if (n < 0 || (size_t)n >= sizeof(buf)) {
+        debug_log("Script path too long\n");
+        return false;
+    }
 
     if (!file_exists(buf)) {
         debug_log("Script file does not exist: %s\n", buf);
@@ -455,7 +465,7 @@ bool apply_schedule_script(int dir, char* filename) {
     }
 
     const char *ext = strrchr(filename, '.');
-    char *dest = NULL;
+    const char *dest = NULL;
 
     if (ext) {
         if (strcasecmp(ext, ".wpi") == 0) {
@@ -471,12 +481,23 @@ bool apply_schedule_script(int dir, char* filename) {
         debug_log("Unsupported script file type: %s\n", filename);
         return false;
     }
-    
-    purge_script();
 
-    if (!file_copy(dest, buf)) {
-        debug_log("Failed to copy script: %s\n", buf);
-        return false;
+    if (strcasecmp(buf, dest) != 0) {
+        if (!file_copy(dest, buf)) {
+            debug_log("Failed to copy script: %s\n", buf);
+            return false;
+        }
+    }
+
+    if (strcmp(dest, WPI_SCRIPT_PATH) == 0) {
+        file_delete(ACT_SCRIPT_PATH);
+        file_delete(SKD_SCRIPT_PATH);
+    } else if (strcmp(dest, ACT_SCRIPT_PATH) == 0) {
+        file_delete(WPI_SCRIPT_PATH);
+        file_delete(SKD_SCRIPT_PATH);
+    } else {
+        file_delete(WPI_SCRIPT_PATH);
+        file_delete(ACT_SCRIPT_PATH);
     }
 
     if (!load_script(true)) {

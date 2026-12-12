@@ -27,6 +27,8 @@
 
 DEFINE_FFF_GLOBALS;
 
+extern bool apply_schedule_script(int dir, char *filename);
+
 #define TEST_ADMIN_RPI_POWERING_OFF 2u
 #define TEST_ADMIN_RPI_REBOOTING    3u
 
@@ -56,6 +58,7 @@ FAKE_VALUE_FUNC(bool, unmount_fatfs);
 FAKE_VALUE_FUNC(bool, mount_fatfs);
 FAKE_VOID_FUNC(create_default_dirs);
 FAKE_VALUE_FUNC(bool, file_exists, const char *);
+FAKE_VALUE_FUNC(bool, file_delete, const char *);
 FAKE_VALUE_FUNC(bool, file_copy, const char *, const char *);
 
 FAKE_VALUE_FUNC(bool, conf_set, const char *, uint8_t);
@@ -145,6 +148,7 @@ void setUp(void) {
     RESET_FAKE(mount_fatfs);
     RESET_FAKE(create_default_dirs);
     RESET_FAKE(file_exists);
+    RESET_FAKE(file_delete);
     RESET_FAKE(file_copy);
     RESET_FAKE(conf_set);
     RESET_FAKE(conf_reset);
@@ -371,6 +375,46 @@ static void test_unpack_filename_overlapping_inplace_succeeds(void) {
     TEST_ASSERT_EQUAL_STRING("sched.wpi", (const char *)buf);
 }
 
+static bool fake_file_exists_true(const char *path) {
+    (void)path;
+    return true;
+}
+
+static void test_apply_schedule_script_rejects_path_traversal(void) {
+    file_exists_fake.custom_fake = fake_file_exists_true;
+
+    TEST_ASSERT_FALSE(apply_schedule_script(4, "../conf/WittyPi5.conf"));
+    TEST_ASSERT_FALSE(apply_schedule_script(4, "sub\\bad.wpi"));
+    TEST_ASSERT_EQUAL_UINT(0, file_exists_fake.call_count);
+    TEST_ASSERT_EQUAL_UINT(0, file_copy_fake.call_count);
+    TEST_ASSERT_EQUAL_UINT(0, file_delete_fake.call_count);
+}
+
+static void test_apply_schedule_script_in_place_does_not_delete_source_wpi(void) {
+    file_exists_fake.custom_fake = fake_file_exists_true;
+    file_delete_fake.return_val = true;
+    load_script_fake.return_val = true;
+
+    TEST_ASSERT_TRUE(apply_schedule_script(4, "schedule.wpi"));
+    TEST_ASSERT_EQUAL_UINT(0, file_copy_fake.call_count);
+    TEST_ASSERT_EQUAL_UINT(0, purge_script_fake.call_count);
+    TEST_ASSERT_EQUAL_UINT(2, file_delete_fake.call_count);
+    TEST_ASSERT_EQUAL_STRING(ACT_SCRIPT_PATH, file_delete_fake.arg0_history[0]);
+    TEST_ASSERT_EQUAL_STRING(SKD_SCRIPT_PATH, file_delete_fake.arg0_history[1]);
+    TEST_ASSERT_EQUAL_UINT(1, load_script_fake.call_count);
+}
+
+static void test_apply_schedule_script_copy_failure_preserves_existing_schedule(void) {
+    file_exists_fake.custom_fake = fake_file_exists_true;
+    file_copy_fake.return_val = false;
+
+    TEST_ASSERT_FALSE(apply_schedule_script(4, "other.wpi"));
+    TEST_ASSERT_EQUAL_UINT(1, file_copy_fake.call_count);
+    TEST_ASSERT_EQUAL_UINT(0, file_delete_fake.call_count);
+    TEST_ASSERT_EQUAL_UINT(0, purge_script_fake.call_count);
+    TEST_ASSERT_EQUAL_UINT(0, load_script_fake.call_count);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_i2c_slave_request_in_isr_uses_busy_wait_not_sleep);
@@ -385,5 +429,8 @@ int main(void) {
     RUN_TEST(test_unpack_filename_non_nul_terminated_heap_input);
     RUN_TEST(test_unpack_filename_rejects_embedded_nul);
     RUN_TEST(test_unpack_filename_overlapping_inplace_succeeds);
+    RUN_TEST(test_apply_schedule_script_rejects_path_traversal);
+    RUN_TEST(test_apply_schedule_script_in_place_does_not_delete_source_wpi);
+    RUN_TEST(test_apply_schedule_script_copy_failure_preserves_existing_schedule);
     return UNITY_END();
 }
