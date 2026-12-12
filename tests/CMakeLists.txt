@@ -155,3 +155,8 @@ add_wp5_unit_test(unit_flash
 target_compile_definitions(unit_flash PRIVATE
     WP5_TEST_FLASH_XIP=1
 )
+
+add_wp5_unit_test(unit_rtc
+    unit/test_rtc.c
+    ${WP5_SRC_DIR}/rtc.c
+)

@@ -681,21 +681,26 @@ uint8_t rtc_get_alarm_type(void) {
  * @return true or false
  */
 bool can_cur_time_turn_off_rpi(void) {
-	if (current_rpi_state == STATE_OFF || current_rpi_state == STATE_STOPPING) {
-        bool valid;
-    	int64_t cur_ts = rtc_get_timestamp(&valid);
-    	if (valid) {
-    		uint8_t sec = bcd_to_dec(conf_get(CONF_ALARM1_SECOND));
-    		uint8_t min = bcd_to_dec(conf_get(CONF_ALARM1_MINUTE));
-    		uint8_t hour = bcd_to_dec(conf_get(CONF_ALARM1_HOUR));
-    		uint8_t day = bcd_to_dec(conf_get(CONF_ALARM1_DAY));
-    		DateTime dt;
-    		rtc_get_scheduled_time(day, hour, min, sec, &dt);
-    		int64_t scheduled_ts = get_total_seconds(&dt);
-    		if (cur_ts < scheduled_ts) {
-    		    return true;
-    		}
-    	}
+    if (current_rpi_state == STATE_OFF || current_rpi_state == STATE_STOPPING) {
+        if (!is_startup_alarm_configured()) {
+            return false;
+        }
+        int64_t now_std;
+        if (!dst_get_standard_now(&now_std)) {
+            return false;
+        }
+        uint8_t sec = bcd_to_dec(conf_get(CONF_ALARM1_SECOND));
+        uint8_t min = bcd_to_dec(conf_get(CONF_ALARM1_MINUTE));
+        uint8_t hour = bcd_to_dec(conf_get(CONF_ALARM1_HOUR));
+        uint8_t day = bcd_to_dec(conf_get(CONF_ALARM1_DAY));
+        DateTime dt = {0};
+        if (!rtc_get_scheduled_time(day, hour, min, sec, &dt)) {
+            return false;
+        }
+        int64_t scheduled_std = dst_action_to_standard(get_total_seconds(&dt));
+        if (now_std < scheduled_std) {
+            return true;
+        }
     }
     return false;
 }

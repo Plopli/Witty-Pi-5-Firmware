@@ -1,0 +1,170 @@
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+#include "unity.h"
+#include "fff.h"
+#include "mock_pico.h"
+
+#include "rtc.h"
+#include "i2c.h"
+#include "conf.h"
+#include "gpio.h"
+#include "script.h"
+#include "dst.h"
+#include "main.h"
+#include "log.h"
+#include "util.h"
+
+DEFINE_FFF_GLOBALS;
+
+uint8_t current_rpi_state = STATE_OFF;
+
+FAKE_VALUE_FUNC(int, i2c_read_from_slave, uint8_t, uint8_t, uint8_t *, uint32_t);
+FAKE_VALUE_FUNC(int, i2c_write_to_slave, uint8_t, uint8_t, const uint8_t *, uint32_t);
+FAKE_VALUE_FUNC(uint8_t, get_virtual_register, uint8_t);
+FAKE_VALUE_FUNC(int8_t, set_virtual_register, uint8_t, uint8_t);
+
+FAKE_VALUE_FUNC(uint8_t, conf_get, const char *);
+FAKE_VALUE_FUNC(bool, is_startup_alarm_configured);
+FAKE_VALUE_FUNC(bool, register_item_changed_callback, const char *, item_changed_callback_t);
+
+FAKE_VALUE_FUNC(bool, gpio_register_callback, uint8_t, uint32_t, gpio_event_callback_t);
+FAKE_VOID_FUNC(schedule_mark_processed_this_boot);
+
+FAKE_VALUE_FUNC(bool, dst_get_standard_now, int64_t *);
+FAKE_VALUE_FUNC(int64_t, dst_action_to_standard, int64_t);
+FAKE_VALUE_FUNC(int64_t, dst_action_to_hardware_local, int64_t);
+FAKE_VALUE_FUNC(bool, dst_process_due_transition);
+
+void debug_log(const char *fmt, ...) {
+    (void)fmt;
+}
+
+static uint8_t fake_rtc_regs[7];
+static uint8_t fake_alarm_day = 0x15;
+static uint8_t fake_alarm_hour = 0x10;
+static uint8_t fake_alarm_min = 0x00;
+static uint8_t fake_alarm_sec = 0x00;
+static int64_t fake_now_std = 0;
+static int64_t fake_dst_offset = 0;
+
+static int fake_rtc_i2c_read(uint8_t addr, uint8_t reg, uint8_t *dst, uint32_t len) {
+    (void)addr;
+    if (reg == 0 && len == 7) {
+        memcpy(dst, fake_rtc_regs, 7);
+        return 7;
+    }
+    return 0;
+}
+
+static uint8_t fake_conf_get(const char *key) {
+    if (strcmp(key, CONF_ALARM1_DAY) == 0) return fake_alarm_day;
+    if (strcmp(key, CONF_ALARM1_HOUR) == 0) return fake_alarm_hour;
+    if (strcmp(key, CONF_ALARM1_MINUTE) == 0) return fake_alarm_min;
+    if (strcmp(key, CONF_ALARM1_SECOND) == 0) return fake_alarm_sec;
+    return 0;
+}
+
+static bool fake_dst_now(int64_t *now_std_out) {
+    *now_std_out = fake_now_std;
+    return true;
+}
+
+static int64_t fake_action_to_std(int64_t ts) {
+    return ts - fake_dst_offset;
+}
+
+void setUp(void) {
+    mock_pico_reset();
+    current_rpi_state = STATE_OFF;
+    fake_alarm_day = 0x15;
+    fake_alarm_hour = 0x10;
+    fake_alarm_min = 0x00;
+    fake_alarm_sec = 0x00;
+    fake_dst_offset = 0;
+
+    /* 2026-06-15 08:00:00 (Monday, weekday bit 0x02) */
+    fake_rtc_regs[0] = 0x00; /* sec */
+    fake_rtc_regs[1] = 0x00; /* min */
+    fake_rtc_regs[2] = 0x08; /* hour */
+    fake_rtc_regs[3] = 0x02; /* wday */
+    fake_rtc_regs[4] = 0x15; /* day */
+    fake_rtc_regs[5] = 0x06; /* month */
+    fake_rtc_regs[6] = 0x26; /* year */
+
+    DateTime dt_now = {2026, 6, 15, 8, 0, 0, 1};
+    fake_now_std = get_total_seconds(&dt_now);
+
+    RESET_FAKE(i2c_read_from_slave);
+    RESET_FAKE(i2c_write_to_slave);
+    RESET_FAKE(get_virtual_register);
+    RESET_FAKE(set_virtual_register);
+    RESET_FAKE(conf_get);
+    RESET_FAKE(is_startup_alarm_configured);
+    RESET_FAKE(register_item_changed_callback);
+    RESET_FAKE(gpio_register_callback);
+    RESET_FAKE(schedule_mark_processed_this_boot);
+    RESET_FAKE(dst_get_standard_now);
+    RESET_FAKE(dst_action_to_standard);
+    RESET_FAKE(dst_action_to_hardware_local);
+    RESET_FAKE(dst_process_due_transition);
+    FFF_RESET_HISTORY();
+
+    i2c_read_from_slave_fake.custom_fake = fake_rtc_i2c_read;
+    conf_get_fake.custom_fake = fake_conf_get;
+    dst_get_standard_now_fake.custom_fake = fake_dst_now;
+    dst_action_to_standard_fake.custom_fake = fake_action_to_std;
+    is_startup_alarm_configured_fake.return_val = true;
+}
+
+void tearDown(void) {
+}
+
+static void test_can_cur_time_turn_off_rpi_returns_false_when_alarm_unconfigured(void) {
+    is_startup_alarm_configured_fake.return_val = false;
+    fake_alarm_day = 0x00;
+
+    TEST_ASSERT_FALSE(can_cur_time_turn_off_rpi());
+    TEST_ASSERT_EQUAL_UINT(0, dst_get_standard_now_fake.call_count);
+}
+
+static void test_can_cur_time_turn_off_rpi_returns_false_when_scheduled_time_invalid(void) {
+    fake_alarm_day = 0x99; /* Invalid day makes rtc_get_scheduled_time return false */
+
+    TEST_ASSERT_FALSE(can_cur_time_turn_off_rpi());
+}
+
+static void test_can_cur_time_turn_off_rpi_uses_standard_timeline_with_dst(void) {
+    /* Hardware RTC clock is at 08:30 EDT (UTC-4), standard time = 07:30 EST */
+    DateTime now_std_dt = {2026, 6, 15, 7, 30, 0, 1};
+    fake_now_std = get_total_seconds(&now_std_dt);
+    fake_rtc_regs[1] = 0x30;
+    fake_rtc_regs[2] = 0x08;
+    fake_dst_offset = 3600; /* +1h DST active on wall clock */
+
+    /* Startup alarm is set for 08:00 wall clock -> 07:00 standard (already passed! must NOT compare wall 08:00 vs std 07:30) */
+    fake_alarm_day = 0x15;
+    fake_alarm_hour = 0x08;
+    fake_alarm_min = 0x00;
+
+    /* Next occurrence at day 15 08:00 is skipped to next month (2026-07-15 08:00 -> 07:00 std), which IS in the future */
+    TEST_ASSERT_TRUE(can_cur_time_turn_off_rpi());
+    TEST_ASSERT_EQUAL_UINT(3, dst_action_to_standard_fake.call_count);
+}
+
+static void test_can_cur_time_turn_off_rpi_returns_false_when_state_on(void) {
+    current_rpi_state = STATE_ON;
+
+    TEST_ASSERT_FALSE(can_cur_time_turn_off_rpi());
+}
+
+int main(void) {
+    UNITY_BEGIN();
+    RUN_TEST(test_can_cur_time_turn_off_rpi_returns_false_when_alarm_unconfigured);
+    RUN_TEST(test_can_cur_time_turn_off_rpi_returns_false_when_scheduled_time_invalid);
+    RUN_TEST(test_can_cur_time_turn_off_rpi_uses_standard_timeline_with_dst);
+    RUN_TEST(test_can_cur_time_turn_off_rpi_returns_false_when_state_on);
+    return UNITY_END();
+}
