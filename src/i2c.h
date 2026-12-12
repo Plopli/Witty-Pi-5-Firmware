@@ -326,8 +326,8 @@ const char* i2c_get_dir_path(uint8_t dir_index);
 /** Calculate CRC-8 over data */
 uint8_t i2c_calculate_crc8(const uint8_t *data, size_t len);
 
-/** Unpack filename from packet format <filename|...> into output buffer */
-bool i2c_unpack_filename(char *input, char *output);
+/** Unpack filename from packet format <filename|...|HH> into bounded output buffer */
+bool i2c_unpack_filename(const uint8_t *input, size_t input_len, char *output, size_t output_size);
 
 /** Pause external I2C slave */
 bool i2c_external_slave_pause(void);

@@ -1,6 +1,8 @@
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "unity.h"
@@ -254,6 +256,121 @@ static void test_i2c_admin_shutdown_and_admin_command_both_process(void) {
     TEST_ASSERT_EQUAL_HEX8(ADMIN_STATUS_OK, simulate_i2c_read_reg(I2C_ADMIN_CONTEXT));
 }
 
+static size_t build_filename_packet(uint8_t *buf, size_t buf_size, const char *filename) {
+    size_t name_len = strlen(filename);
+    size_t needed = 1 + name_len + 1 + 2 + 1; /* <filename|HH> */
+    TEST_ASSERT_TRUE(needed <= buf_size);
+
+    buf[0] = '<';
+    memcpy(&buf[1], filename, name_len);
+    buf[1 + name_len] = '|';
+
+    uint8_t crc = i2c_calculate_crc8(buf, 1 + name_len + 1);
+    char hex[3];
+    snprintf(hex, sizeof(hex), "%02X", crc);
+    buf[2 + name_len] = (uint8_t)hex[0];
+    buf[3 + name_len] = (uint8_t)hex[1];
+    buf[4 + name_len] = '>';
+    return needed;
+}
+
+static void test_unpack_filename_valid_packet(void) {
+    uint8_t pkt[64];
+    size_t len = build_filename_packet(pkt, sizeof(pkt), "test.wpi");
+    char out[ADMIN_MAX_FILENAME_LEN] = {0};
+
+    TEST_ASSERT_TRUE(i2c_unpack_filename(pkt, len, out, sizeof(out)));
+    TEST_ASSERT_EQUAL_STRING("test.wpi", out);
+}
+
+static void test_unpack_filename_exact_max_len_succeeds(void) {
+    char max_name[ADMIN_MAX_FILENAME_LEN];
+    memset(max_name, 'a', ADMIN_MAX_FILENAME_LEN - 5);
+    memcpy(max_name + ADMIN_MAX_FILENAME_LEN - 5, ".wpi", 5); /* 47 chars + '\0' */
+
+    uint8_t pkt[128];
+    size_t len = build_filename_packet(pkt, sizeof(pkt), max_name);
+    char *out = malloc(ADMIN_MAX_FILENAME_LEN);
+    TEST_ASSERT_NOT_NULL(out);
+
+    TEST_ASSERT_TRUE(i2c_unpack_filename(pkt, len, out, ADMIN_MAX_FILENAME_LEN));
+    TEST_ASSERT_EQUAL_STRING(max_name, out);
+    free(out);
+}
+
+static void test_unpack_filename_oversized_rejected_without_overflow(void) {
+    char long_name[65];
+    memset(long_name, 'b', 60);
+    memcpy(long_name + 60, ".wpi", 5); /* 64 chars */
+
+    uint8_t pkt[128];
+    size_t len = build_filename_packet(pkt, sizeof(pkt), long_name);
+
+    /* Exact output_size boundary: 48-char name in 48-byte buffer (needs 49 for NUL) */
+    char exact_over_name[49];
+    memset(exact_over_name, 'c', 44);
+    memcpy(exact_over_name + 44, ".wpi", 5); /* 48 chars */
+    uint8_t pkt48[128];
+    size_t len48 = build_filename_packet(pkt48, sizeof(pkt48), exact_over_name);
+
+    char *out = malloc(ADMIN_MAX_FILENAME_LEN);
+    TEST_ASSERT_NOT_NULL(out);
+    memset(out, 0x5A, ADMIN_MAX_FILENAME_LEN);
+
+    TEST_ASSERT_FALSE(i2c_unpack_filename(pkt48, len48, out, ADMIN_MAX_FILENAME_LEN));
+    TEST_ASSERT_FALSE(i2c_unpack_filename(pkt, len, out, ADMIN_MAX_FILENAME_LEN));
+    free(out);
+}
+
+static void test_unpack_filename_non_nul_terminated_heap_input(void) {
+    /* Valid packet in exact-sized heap buffer without trailing NUL */
+    uint8_t tmp[64];
+    size_t len = build_filename_packet(tmp, sizeof(tmp), "abc.wpi");
+    uint8_t *heap_pkt = malloc(len);
+    TEST_ASSERT_NOT_NULL(heap_pkt);
+    memcpy(heap_pkt, tmp, len);
+
+    char out[ADMIN_MAX_FILENAME_LEN];
+    TEST_ASSERT_TRUE(i2c_unpack_filename(heap_pkt, len, out, sizeof(out)));
+    TEST_ASSERT_EQUAL_STRING("abc.wpi", out);
+    free(heap_pkt);
+
+    /* Packet missing '>' in exact-sized heap buffer without trailing NUL (e.g. full 4096 buffer) */
+    uint8_t *unterminated = malloc(4096);
+    TEST_ASSERT_NOT_NULL(unterminated);
+    memset(unterminated, 'x', 4096);
+    unterminated[0] = '<';
+    unterminated[10] = '|';
+    TEST_ASSERT_FALSE(i2c_unpack_filename(unterminated, 4096, out, sizeof(out)));
+    free(unterminated);
+}
+
+static void test_unpack_filename_rejects_embedded_nul(void) {
+    uint8_t pkt[32];
+    pkt[0] = '<';
+    pkt[1] = 'a';
+    pkt[2] = '\0';
+    pkt[3] = 'b';
+    pkt[4] = '|';
+    uint8_t crc = i2c_calculate_crc8(pkt, 5);
+    char hex[3];
+    snprintf(hex, sizeof(hex), "%02X", crc);
+    pkt[5] = (uint8_t)hex[0];
+    pkt[6] = (uint8_t)hex[1];
+    pkt[7] = '>';
+
+    char out[ADMIN_MAX_FILENAME_LEN];
+    TEST_ASSERT_FALSE(i2c_unpack_filename(pkt, 8, out, sizeof(out)));
+}
+
+static void test_unpack_filename_overlapping_inplace_succeeds(void) {
+    uint8_t buf[64];
+    size_t len = build_filename_packet(buf, sizeof(buf), "sched.wpi");
+
+    TEST_ASSERT_TRUE(i2c_unpack_filename(buf, len, (char *)buf, sizeof(buf)));
+    TEST_ASSERT_EQUAL_STRING("sched.wpi", (const char *)buf);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_i2c_slave_request_in_isr_uses_busy_wait_not_sleep);
@@ -262,5 +379,11 @@ int main(void) {
     RUN_TEST(test_i2c_admin_shutdown_ignores_invalid_values);
     RUN_TEST(test_i2c_admin_shutdown_latest_request_wins_before_drain);
     RUN_TEST(test_i2c_admin_shutdown_and_admin_command_both_process);
+    RUN_TEST(test_unpack_filename_valid_packet);
+    RUN_TEST(test_unpack_filename_exact_max_len_succeeds);
+    RUN_TEST(test_unpack_filename_oversized_rejected_without_overflow);
+    RUN_TEST(test_unpack_filename_non_nul_terminated_heap_input);
+    RUN_TEST(test_unpack_filename_rejects_embedded_nul);
+    RUN_TEST(test_unpack_filename_overlapping_inplace_succeeds);
     return UNITY_END();
 }

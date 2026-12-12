@@ -326,29 +326,34 @@ static bool parse_hex_byte_2chars(const char *in, uint8_t *out) {
 // Extract file name from packet and save to buffer
 // Expected packet format: <filename|...|HH>
 // CRC-8 is calculated over bytes from PACKET_BEGIN ('<') up to and including the last PACKET_DELIMITER ('|').
-bool unpack_filename(char* input, char* output) {
-    if (input == NULL || output == NULL) {
+static bool unpack_filename(const uint8_t *input, size_t input_len, char *output, size_t output_size) {
+    if (input == NULL || output == NULL || input_len == 0 || output_size < 2) {
         return false;
     }
 
-    char *p_begin = strchr(input, PACKET_BEGIN);
+    const uint8_t *p_begin = memchr(input, PACKET_BEGIN, input_len);
     if (p_begin == NULL) {
         return false;
     }
-    char *p_end = strchr(p_begin + 1, PACKET_END);
+    size_t rem_after_begin = input_len - (size_t)(p_begin - input) - 1;
+    if (rem_after_begin == 0) {
+        return false;
+    }
+
+    const uint8_t *p_end = memchr(p_begin + 1, PACKET_END, rem_after_begin);
     if (p_end == NULL) {
         return false;
     }
 
     // First delimiter separates filename
-    char *p_delim1 = strchr(p_begin + 1, PACKET_DELIMITER);
-    if (p_delim1 == NULL || p_delim1 >= p_end) {
+    const uint8_t *p_delim1 = memchr(p_begin + 1, PACKET_DELIMITER, (size_t)(p_end - (p_begin + 1)));
+    if (p_delim1 == NULL) {
         return false;
     }
 
     // Last delimiter separates CRC field
-    char *p_last_delim = NULL;
-    for (char *p = p_end - 1; p > p_begin; --p) {
+    const uint8_t *p_last_delim = NULL;
+    for (const uint8_t *p = p_end - 1; p > p_begin; --p) {
         if (*p == PACKET_DELIMITER) {
             p_last_delim = p;
             break;
@@ -363,23 +368,26 @@ bool unpack_filename(char* input, char* output) {
         return false;
     }
     uint8_t crc_rx = 0;
-    if (!parse_hex_byte_2chars(p_last_delim + 1, &crc_rx)) {
+    if (!parse_hex_byte_2chars((const char *)(p_last_delim + 1), &crc_rx)) {
         return false;
     }
 
     size_t crc_len = (size_t)(p_last_delim - p_begin + 1);
-    uint8_t crc_calc = calculate_crc8((const uint8_t *)p_begin, crc_len);
+    uint8_t crc_calc = calculate_crc8(p_begin, crc_len);
     if (crc_calc != crc_rx) {
         return false;
     }
 
-    int filename_len = (int)(p_delim1 - (p_begin + 1));
-    if (filename_len <= 0) {
+    size_t filename_len = (size_t)(p_delim1 - (p_begin + 1));
+    if (filename_len == 0 || filename_len >= output_size) {
+        return false;
+    }
+    if (memchr(p_begin + 1, '\0', filename_len) != NULL) {
         return false;
     }
 
     // memmove handles overlapping input/output buffers safely
-    memmove(output, p_begin + 1, (size_t)filename_len);
+    memmove(output, p_begin + 1, filename_len);
     output[filename_len] = '\0';
     return true;
 }
@@ -427,8 +435,8 @@ uint8_t i2c_calculate_crc8(const uint8_t *data, size_t len) {
     return calculate_crc8(data, len);
 }
 
-bool i2c_unpack_filename(char *input, char *output) {
-    return unpack_filename(input, output);
+bool i2c_unpack_filename(const uint8_t *input, size_t input_len, char *output, size_t output_size) {
+    return unpack_filename(input, input_len, output, output_size);
 }
 
 
@@ -597,8 +605,14 @@ static void run_admin_command_deferred(uint8_t dir, uint8_t pwd, uint8_t cmd) {
             debug_log("Admin CMD: Choose Script\n");
             tud_msc_start_stop_cb(0, 0, false, true);
 
+            if (upload_buffer_overflow) {
+                debug_log("Choose script rejected: upload buffer overflowed\n");
+                status = ADMIN_STATUS_INVALID_PACKET;
+                break;
+            }
+
             // Validate and unpack filename packet from upload buffer
-            if (!unpack_filename((char*)upload_buffer, (char*)upload_buffer)) {
+            if (!unpack_filename(upload_buffer, upload_buffer_len, (char*)upload_buffer, sizeof(upload_buffer))) {
                 debug_log("Choose script rejected: invalid packet\n");
                 status = ADMIN_STATUS_INVALID_PACKET;
                 break;

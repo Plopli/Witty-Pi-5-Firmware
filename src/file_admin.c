@@ -377,9 +377,12 @@ uint8_t file_admin_download(uint8_t dir) {
     }
 
     // Extract filename from upload buffer
-    uint8_t *upload_buffer = i2c_get_upload_buffer();
+    if (i2c_is_upload_buffer_overflowed()) {
+        return ADMIN_STATUS_INVALID_PACKET;
+    }
+    const uint8_t *upload_buffer = i2c_get_upload_buffer();
     char filename[ADMIN_MAX_FILENAME_LEN];
-    if (!i2c_unpack_filename((char*)upload_buffer, filename)) {
+    if (!i2c_unpack_filename(upload_buffer, i2c_get_upload_buffer_len(), filename, sizeof(filename))) {
         return ADMIN_STATUS_INVALID_PACKET;
     }
 
@@ -420,11 +423,14 @@ uint8_t file_admin_delete(uint8_t dir) {
     }
 
     // Get upload buffer via interface function
-    uint8_t *upload_buffer = i2c_get_upload_buffer();
+    if (i2c_is_upload_buffer_overflowed()) {
+        return ADMIN_STATUS_INVALID_PACKET;
+    }
+    const uint8_t *upload_buffer = i2c_get_upload_buffer();
 
     // Extract filename
     char filename[ADMIN_MAX_FILENAME_LEN];
-    if (!i2c_unpack_filename((char*)upload_buffer, filename)) {
+    if (!i2c_unpack_filename(upload_buffer, i2c_get_upload_buffer_len(), filename, sizeof(filename))) {
         return ADMIN_STATUS_INVALID_PACKET;
     }
     if (!is_allowed_schedule_filename(filename)) {

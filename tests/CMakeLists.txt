@@ -127,3 +127,8 @@ add_wp5_unit_test(unit_action_scheduler
     unit/test_action_scheduler.c
     ${WP5_SRC_DIR}/action_scheduler.c
 )
+
+add_wp5_unit_test(unit_file_admin
+    unit/test_file_admin.c
+    ${WP5_SRC_DIR}/file_admin.c
+)
