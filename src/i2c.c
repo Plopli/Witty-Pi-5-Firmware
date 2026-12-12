@@ -1094,6 +1094,10 @@ static void i2c_slave_handler(i2c_inst_t *i2c, i2c_slave_event_t event) {
 					    }
 						break;
 					case I2C_ADMIN_DIR:         // Set directory
+					    if (admin_cmd_pending || admin_cmd_running) {
+					        i2c_admin_reg[I2C_ADMIN_DIR - I2C_ADMIN_FIRST] = old_value;
+					        break;
+					    }
 					    if (old_value != data) {
     					    download_buffer_index = 0;
     					    download_buffer_len = 0;
@@ -1105,6 +1109,9 @@ static void i2c_slave_handler(i2c_inst_t *i2c, i2c_slave_event_t event) {
                         }
 					    break;
 					case I2C_ADMIN_UPLOAD:      // Master uploads something
+					    if (admin_cmd_pending || admin_cmd_running) {
+					        break;
+					    }
                         // Reset upload state on new packet start
                         if (data == PACKET_BEGIN) {
                             upload_buffer_index = 0;

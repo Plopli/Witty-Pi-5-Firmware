@@ -445,6 +445,38 @@ static void test_i2c_repeated_start_read_after_finish_uses_cached_index(void) {
     TEST_ASSERT_EQUAL_HEX8(FIRMWARE_ID, mock_pico_i2c_pop_tx_byte());
 }
 
+static void test_admin_dir_and_upload_ignored_while_command_pending(void) {
+    /* Prepare upload packet and set directory to 4 */
+    simulate_i2c_write_reg(I2C_ADMIN_DIR, 4);
+    uint8_t pkt[32];
+    size_t len = build_filename_packet(pkt, sizeof(pkt), "a.wpi");
+    for (size_t i = 0; i < len; i++) {
+        simulate_i2c_write_reg(I2C_ADMIN_UPLOAD, pkt[i]);
+    }
+    TEST_ASSERT_EQUAL_UINT(len, i2c_get_upload_buffer_len());
+
+    /* Queue deferred admin command -> admin_cmd_pending == true */
+    simulate_i2c_write_reg(I2C_ADMIN_PASSWORD, (I2C_ADMIN_PWD_CMD_CHOOSE_SCRIPT >> 8) & 0xFF);
+    simulate_i2c_write_reg(I2C_ADMIN_COMMAND, I2C_ADMIN_PWD_CMD_CHOOSE_SCRIPT & 0xFF);
+
+    /* Attempt to overwrite DIR and UPLOAD while command is still pending */
+    simulate_i2c_write_reg(I2C_ADMIN_DIR, 2);
+    simulate_i2c_write_reg(I2C_ADMIN_UPLOAD, '<');
+    simulate_i2c_write_reg(I2C_ADMIN_UPLOAD, 'X');
+
+    TEST_ASSERT_EQUAL_UINT8(4, simulate_i2c_read_reg(I2C_ADMIN_DIR));
+    TEST_ASSERT_EQUAL_UINT(len, i2c_get_upload_buffer_len());
+    TEST_ASSERT_EQUAL_MEMORY(pkt, i2c_get_upload_buffer(), len);
+
+    /* Drain pending command */
+    file_exists_fake.return_val = false;
+    i2c_process_pending_admin_command();
+
+    /* Now DIR and UPLOAD accept new writes again */
+    simulate_i2c_write_reg(I2C_ADMIN_DIR, 2);
+    TEST_ASSERT_EQUAL_UINT8(2, simulate_i2c_read_reg(I2C_ADMIN_DIR));
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_i2c_slave_request_in_isr_uses_busy_wait_not_sleep);
@@ -464,5 +496,6 @@ int main(void) {
     RUN_TEST(test_apply_schedule_script_copy_failure_preserves_existing_schedule);
     RUN_TEST(test_i2c_finish_resets_index_so_single_byte_probe_cannot_desync_writes);
     RUN_TEST(test_i2c_repeated_start_read_after_finish_uses_cached_index);
+    RUN_TEST(test_admin_dir_and_upload_ignored_while_command_pending);
     return UNITY_END();
 }
