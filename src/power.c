@@ -54,6 +54,8 @@ alarm_id_t rpi_off_intermittent_task_alarm_id = -1;
 static alarm_id_t power_cycle_alarm_id = -1;
 static volatile bool power_cycle_restart_pending = false;
 static volatile bool power_cycle_restart_due = false;
+static volatile bool heartbeat_check_due = false;
+static volatile bool power_off_due = false;
 
 uint8_t power_mode = POWER_MODE_NONE;
 
@@ -264,31 +266,16 @@ int64_t system_up_timeout_callback(alarm_id_t id, void *user_data) {
 
 // Callback when hearbeat is missed
 int64_t heartbeat_missed_callback(alarm_id_t id, void *user_data) {
+    (void)user_data;
+    if (heartbeat_missed_alarm_id != id) {
+        return 0;
+    }
     if (current_rpi_state == STATE_STOPPING || current_rpi_state == STATE_OFF) {
+        heartbeat_missed_alarm_id = -1;
         return 0;
     }
-    uint8_t allowed = conf_get(CONF_WATCHDOG);
-    if (allowed == 0) { // Watchdog is disabled
-        return 0;
-    }
-
-    heartbeat_missing_count++;
-    
-    debug_log("Heartbeat is missed (%d/%d).\n", heartbeat_missing_count, allowed);
-    
-    if (heartbeat_missing_count > allowed) {
-
-        debug_log("Missing too many heartbeats: power cycle is required.\n");
-
-        request_shutdown(true, ACTION_REASON_MISSED_HEARTBEAT); // Make a power cycle
-
-        heartbeat_missing_count = 0;
-    }
-
-    if (current_rpi_state == STATE_STARTING || current_rpi_state == STATE_ON) {
-        return HEARTBEAT_CHECK_INTERVAL_US;
-    }
-    return 0;
+    heartbeat_check_due = true;
+    return HEARTBEAT_CHECK_INTERVAL_US;
 }
 
 
@@ -296,8 +283,16 @@ int64_t heartbeat_missed_callback(alarm_id_t id, void *user_data) {
  * Reset the heartbeat checking timer when heartbeat arrives.
  */
 void reset_heatbeat_checking_timer(void) {
+    uint32_t irq_state = save_and_disable_interrupts();
     heartbeat_missing_count = 0;
-    cancel_alarm(heartbeat_missed_alarm_id);
+    heartbeat_check_due = false;
+    alarm_id_t old_alarm = heartbeat_missed_alarm_id;
+    heartbeat_missed_alarm_id = -1;
+    restore_interrupts(irq_state);
+
+    if (old_alarm >= 0) {
+        cancel_alarm(old_alarm);
+    }
     heartbeat_missed_alarm_id = add_alarm_in_us(HEARTBEAT_CHECK_INTERVAL_US, heartbeat_missed_callback, NULL, true);
 }
 
@@ -346,6 +341,8 @@ void power_init(void) {
 	power_cycle_alarm_id = -1;
 	power_cycle_restart_pending = false;
 	power_cycle_restart_due = false;
+	heartbeat_check_due = false;
+	power_off_due = false;
 
 	gpio_init(GPIO_PI_HAS_3V3);
 	gpio_set_dir(GPIO_PI_HAS_3V3, GPIO_IN);
@@ -566,10 +563,11 @@ void restart_after_power_cut(void) {
 
 
 int64_t power_off_callback(alarm_id_t id, void *user_data) {
-	control_led(false, 0);
-    debug_log("Cut Raspberry Pi's power.\n");
-    power_control_pi_power(false);
-    power_off_alarm_id = -1;
+    (void)user_data;
+    if (power_off_alarm_id == id) {
+        power_off_alarm_id = -1;
+        power_off_due = true;
+    }
     return 0;
 }
 
@@ -596,6 +594,7 @@ bool request_shutdown(bool restart, uint8_t reason) {
         current_rpi_state = STATE_STOPPING;
         power_cut_callback = restart ? restart_after_power_cut : NULL;
 		uint64_t delay = (uint64_t)conf_get(CONF_POWER_CUT_DELAY) * 1000000;
+		power_off_due = false;
         power_off_alarm_id = add_alarm_in_us(delay, power_off_callback, NULL, true);
         
         if (!restart) { // Schedule next startup
@@ -893,15 +892,48 @@ bool power_is_restart_pending(void) {
 
 void power_process_task(void) {
     uint32_t irq_state = save_and_disable_interrupts();
-    bool due = power_cycle_restart_due;
-    if (due) {
+    bool hb_due = heartbeat_check_due;
+    heartbeat_check_due = false;
+    bool off_due = power_off_due;
+    power_off_due = false;
+    bool restart_due = power_cycle_restart_due;
+    if (restart_due) {
         power_cycle_restart_due = false;
         power_cycle_restart_pending = false;
         power_cycle_alarm_id = -1;
     }
     restore_interrupts(irq_state);
 
-    if (due) {
+    if (hb_due && (current_rpi_state == STATE_STARTING || current_rpi_state == STATE_ON)) {
+        uint8_t allowed = conf_get(CONF_WATCHDOG);
+        if (allowed != 0) {
+            heartbeat_missing_count++;
+            debug_log("Heartbeat is missed (%d/%d).\n", heartbeat_missing_count, allowed);
+            if (heartbeat_missing_count > allowed) {
+                debug_log("Missing too many heartbeats: power cycle is required.\n");
+                request_shutdown(true, ACTION_REASON_MISSED_HEARTBEAT);
+                heartbeat_missing_count = 0;
+            }
+        }
+    }
+
+    if (off_due) {
+        control_led(false, 0);
+        debug_log("Cut Raspberry Pi's power.\n");
+        power_control_pi_power(false);
+
+        /* Handle immediate alarm-pool-full fallback triggered by restart_after_power_cut(). */
+        irq_state = save_and_disable_interrupts();
+        if (power_cycle_restart_due) {
+            restart_due = true;
+            power_cycle_restart_due = false;
+            power_cycle_restart_pending = false;
+            power_cycle_alarm_id = -1;
+        }
+        restore_interrupts(irq_state);
+    }
+
+    if (restart_due) {
         debug_log("Restart as previously requested.\n");
         if (current_rpi_state == STATE_OFF) {
             request_startup(ACTION_REASON_REBOOT);

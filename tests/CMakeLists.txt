@@ -122,3 +122,8 @@ add_wp5_unit_test(unit_ts_isr
     unit/test_ts_isr.c
     ${WP5_SRC_DIR}/ts.c
 )
+
+add_wp5_unit_test(unit_action_scheduler
+    unit/test_action_scheduler.c
+    ${WP5_SRC_DIR}/action_scheduler.c
+)

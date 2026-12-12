@@ -197,7 +197,13 @@ static void test_reboot_power_cycle_uses_timer_not_isr_sleep_and_blocks_hibernat
     /* Advance past CONF_POWER_CUT_DELAY (2s) so power_off_callback fires in ISR. */
     mock_pico_advance_time_us(2000000);
 
+    /* Power cut is deferred out of the timer ISR to power_process_task(). */
     TEST_ASSERT_EQUAL_UINT32(0, mock_pico_get_sleep_in_isr_count());
+    TEST_ASSERT_EQUAL_UINT8(STATE_STOPPING, current_rpi_state);
+    TEST_ASSERT_TRUE(is_rpi_powered());
+
+    power_process_task();
+
     TEST_ASSERT_EQUAL_UINT8(STATE_OFF, current_rpi_state);
     TEST_ASSERT_FALSE(is_rpi_powered());
     TEST_ASSERT_TRUE(power_is_restart_pending());
@@ -212,8 +218,10 @@ static void test_reboot_completes_after_one_second_via_power_process_task(void) 
     boot_pi_to_on_state();
     TEST_ASSERT_TRUE(request_shutdown(true, ACTION_REASON_EXTERNAL_REBOOT));
 
-    /* Power cut at t = 2s. */
+    /* Power cut at t = 2s, executed in thread mode. */
     mock_pico_advance_time_us(2000000);
+    power_process_task();
+    TEST_ASSERT_EQUAL_UINT8(STATE_OFF, current_rpi_state);
     TEST_ASSERT_TRUE(power_is_restart_pending());
 
     /* At +500ms, restart must still be pending and main loop task must be a no-op. */
@@ -242,6 +250,7 @@ static void test_vin_recovery_polling_blocked_during_power_cycle_interval(void) 
 
     TEST_ASSERT_TRUE(request_shutdown(true, ACTION_REASON_EXTERNAL_REBOOT));
     mock_pico_advance_time_us(2000000);
+    power_process_task();
     TEST_ASSERT_TRUE(power_is_restart_pending());
 
     /* Even with VIN >= Vrec, polling must not short-circuit the 1s discharge wait. */
@@ -255,6 +264,7 @@ static void test_early_manual_startup_cancels_pending_power_cycle_timer(void) {
     boot_pi_to_on_state();
     TEST_ASSERT_TRUE(request_shutdown(true, ACTION_REASON_EXTERNAL_REBOOT));
     mock_pico_advance_time_us(2000000);
+    power_process_task();
     TEST_ASSERT_TRUE(power_is_restart_pending());
 
     /* User manually clicks button to start early. */
@@ -273,17 +283,14 @@ static void test_alarm_pool_exhaustion_falls_back_to_immediate_restart(void) {
     boot_pi_to_on_state();
     TEST_ASSERT_TRUE(request_shutdown(true, ACTION_REASON_MISSED_HEARTBEAT));
 
-    /* Exhaust alarm pool right before power_off_callback runs. */
-    mock_pico_set_alarm_pool_full(true);
+    /* Fire power_off_callback, then exhaust alarm pool while power_process_task() runs restart_after_power_cut(). */
     mock_pico_advance_time_us(2000000);
+    mock_pico_set_alarm_pool_full(true);
+    power_process_task();
     mock_pico_set_alarm_pool_full(false);
 
+    /* Immediate fallback recovers the reboot inside the same power_process_task() call. */
     TEST_ASSERT_EQUAL_UINT32(0, mock_pico_get_sleep_in_isr_count());
-    TEST_ASSERT_EQUAL_UINT8(STATE_OFF, current_rpi_state);
-    TEST_ASSERT_TRUE(power_is_restart_pending());
-
-    /* power_process_task() immediately recovers the reboot. */
-    power_process_task();
     TEST_ASSERT_FALSE(power_is_restart_pending());
     TEST_ASSERT_EQUAL_UINT8(STATE_STARTING, current_rpi_state);
     TEST_ASSERT_EQUAL_HEX8(ACTION_REASON_REBOOT, (get_action_reason() >> 4) & 0x0F);
@@ -293,6 +300,8 @@ static void test_failed_reboot_startup_unblocks_hibernation(void) {
     boot_pi_to_on_state();
     TEST_ASSERT_TRUE(request_shutdown(true, ACTION_REASON_EXTERNAL_REBOOT));
     mock_pico_advance_time_us(2000000);
+    power_process_task();
+    TEST_ASSERT_TRUE(power_is_restart_pending());
 
     /* Drop both power rails before the 1s reboot completes. */
     get_vusb_mv_fake.return_val = 0;
@@ -318,6 +327,44 @@ static void test_pending_ts_alert_blocks_hibernation(void) {
     TEST_ASSERT_TRUE((hibernate_get_block_flags() & HIBERNATE_BLOCK_GPIO_ACTIVE) != 0);
 }
 
+static void test_heartbeat_missed_is_deferred_out_of_timer_isr(void) {
+    extern uint8_t heartbeat_missing_count;
+    fake_watchdog = 1;
+    boot_pi_to_on_state();
+
+    /* First 60s missed heartbeat is latched in ISR, counted only in power_process_task(). */
+    mock_pico_advance_time_us(60000000);
+    TEST_ASSERT_EQUAL_UINT8(0, heartbeat_missing_count);
+    TEST_ASSERT_EQUAL_UINT8(STATE_ON, current_rpi_state);
+
+    power_process_task();
+    TEST_ASSERT_EQUAL_UINT8(1, heartbeat_missing_count);
+    TEST_ASSERT_EQUAL_UINT8(STATE_ON, current_rpi_state);
+
+    /* Second 60s missed heartbeat exceeds allowed=1; shutdown occurs in thread mode, not ISR. */
+    mock_pico_advance_time_us(60000000);
+    TEST_ASSERT_EQUAL_UINT8(1, heartbeat_missing_count);
+    TEST_ASSERT_EQUAL_UINT8(STATE_ON, current_rpi_state);
+
+    power_process_task();
+    TEST_ASSERT_EQUAL_UINT8(0, heartbeat_missing_count);
+    TEST_ASSERT_EQUAL_UINT8(STATE_STOPPING, current_rpi_state);
+    TEST_ASSERT_EQUAL_HEX8(ACTION_REASON_MISSED_HEARTBEAT, get_action_reason() & 0x0F);
+}
+
+static void test_heartbeat_arrival_clears_pending_missed_heartbeat_flag(void) {
+    extern uint8_t heartbeat_missing_count;
+    fake_watchdog = 1;
+    boot_pi_to_on_state();
+
+    mock_pico_advance_time_us(60000000);
+    reset_heatbeat_checking_timer();
+    power_process_task();
+
+    TEST_ASSERT_EQUAL_UINT8(0, heartbeat_missing_count);
+    TEST_ASSERT_EQUAL_UINT8(STATE_ON, current_rpi_state);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_dcdc_enable_in_isr_does_not_sleep);
@@ -329,5 +376,7 @@ int main(void) {
     RUN_TEST(test_failed_reboot_startup_unblocks_hibernation);
     RUN_TEST(test_pending_button_event_blocks_hibernation);
     RUN_TEST(test_pending_ts_alert_blocks_hibernation);
+    RUN_TEST(test_heartbeat_missed_is_deferred_out_of_timer_isr);
+    RUN_TEST(test_heartbeat_arrival_clears_pending_missed_heartbeat_flag);
     return UNITY_END();
 }

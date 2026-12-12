@@ -28,11 +28,8 @@
 #include "hibernate.h"
 #include "usb_msc_device.h"
 #include "dst.h"
+#include "action_scheduler.h"
 
-
-#define VOLTAGE_CHECK_INTERVAL_US	1000000
-
-#define ACTION_RETRY_INTERVAL_US	60000000
 
 #define FACTORY_RESET_TIMEOUT_US	5000000
 
@@ -44,14 +41,8 @@ int delay = 500;
 
 bool factory_reset_pending = false;
 
-alarm_id_t shutdown_alarm_id = -1;
-alarm_id_t startup_alarm_id = -1;
-alarm_id_t postponed_action_alarm_id = -1;
-
 alarm_id_t factory_reset_cancel_alarm_id = -1;
 alarm_id_t factory_reset_blink_alarm_id = -1;
-
-void perform_temp_action(uint8_t action, bool below, bool retry);
 
 
 /**
@@ -152,57 +143,6 @@ void button_long_pressed_callback() {
 }
 
 
-// Callback for scheduled shutdown
-int64_t shutdown_alarm_callback(alarm_id_t id, void *user_data) {
-    debug_log("Scheduled shutdown is due.\n");
-    request_shutdown(false, ACTION_REASON_ALARM2);
-    return 0;
-}
-
-
-// Callback for scheduled startup (might also be used for retry)
-int64_t startup_alarm_callback(alarm_id_t id, void *user_data) {
-    debug_log("Scheduled startup is due.\n");
-	bool vin_cond = !can_vin_turn_off_rpi();
-	bool temp_cond = !can_temperature_turn_off_rpi();
-	if (vin_cond && temp_cond) {
-		request_startup(ACTION_REASON_ALARM1);
-		return 0;
-	} else {
-		debug_log("Scheduled startup is postponed due to %s.\n", vin_cond ? (temp_cond ? "nothing" : "temperature") : (temp_cond ? "Vin" : "Vin and temperature"));
-		postponed_action_alarm_id = id;
-		return ACTION_RETRY_INTERVAL_US;
-	}
-}
-
-
-// Callback when RTC alarm occurs
-void rtc_alarm_occuried_callback() {
-    uint8_t type = rtc_get_alarm_type();
-    if (type == ALARM_TYPE_SHUTDOWN) {
-		int seconds = bcd_to_dec(conf_get(CONF_ALARM2_SECOND));
-        debug_log("Will shutdown in %d second.\n", seconds);
-        cancel_alarm(startup_alarm_id);
-        startup_alarm_id = -1;
-        cancel_alarm(postponed_action_alarm_id);
-        postponed_action_alarm_id = -1;
-        cancel_alarm(shutdown_alarm_id);
-        shutdown_alarm_id = add_alarm_in_us((int64_t)seconds * 1000000, shutdown_alarm_callback, NULL, true);
-    } else if (type == ALARM_TYPE_STARTUP) {
-		int seconds = bcd_to_dec(conf_get(CONF_ALARM1_SECOND));
-        debug_log("Will startup in %d second.\n", seconds);
-        cancel_alarm(shutdown_alarm_id);
-        shutdown_alarm_id = -1;
-        cancel_alarm(postponed_action_alarm_id);
-        postponed_action_alarm_id = -1;
-        cancel_alarm(startup_alarm_id);
-        startup_alarm_id = add_alarm_in_us((int64_t)seconds * 1000000, startup_alarm_callback, NULL, true);
-    } else {
-        debug_log("Alarm occurs in wrong state: rpi_state=%d, alarm_type=%d\n", current_rpi_state, type);
-    }
-}
-
-
 /**
  * Recover an RTC startup alarm that becomes due during a timer pulse wake.
  *
@@ -236,76 +176,6 @@ static bool recover_rtc_alarm_during_pulse_wake(const char *phase, uint32_t wake
     rtc_clear_alarm_flag();
     (void)rtc_take_gpio_alarm();  // Discard the IRQ edge for this handled alarm.
     return true;
-}
-
-
-// Callback for retrying over-temperature startup action
-int64_t retry_over_temp_startup_callback(alarm_id_t id, void *user_data) {
-    perform_temp_action(TEMP_ACTION_STARTUP, false, true);
-    return 0;
-}
-
-
-// Callback for retrying below-temperature startup action
-int64_t retry_below_temp_startup_callback(alarm_id_t id, void *user_data) {
-    perform_temp_action(TEMP_ACTION_STARTUP, true, true);
-    return 0;
-}
-
-
-// Perform temperature action
-void perform_temp_action(uint8_t action, bool below, bool retry) {
-	if (action == TEMP_ACTION_STARTUP) {
-	    if (current_rpi_state == STATE_ON || current_rpi_state == STATE_STARTING) {
-            debug_log("%s-temperature startup is ignored because Raspberry Pi is already on.\n",
-                      below ? "Below" : "Over");
-            return;
-        }
-		bool vin_cond = !can_vin_turn_off_rpi();
-		bool time_cond = !can_cur_time_turn_off_rpi();
-		bool state_cond = current_rpi_state == STATE_OFF;
-		if (vin_cond && time_cond && state_cond) {
-		    debug_log("%s-temperature startup %s.\n", below ? "Below" : "Over", retry ? "succeeds with retry" : "occurs");
-			request_startup(below ? ACTION_REASON_BELOW_TEMPERATURE : ACTION_REASON_OVER_TEMPERATURE);
-		} else {
-			debug_log("%s-temperature startup is postponed %s(reason: %s%s%s).\n",
-				below ? "Below" : "Over",
-			    retry ? "again " : "",
-			    vin_cond ? "" : "Vin",
-			    time_cond ? "" : "schedule",
-			    state_cond ? "" : "RPi state");
-			cancel_alarm(postponed_action_alarm_id);
-			postponed_action_alarm_id = add_alarm_in_us(ACTION_RETRY_INTERVAL_US,
-                                                        below ? retry_below_temp_startup_callback : retry_over_temp_startup_callback,
-                                                        NULL,
-                                                        true);
-		}
-	} else if (action == TEMP_ACTION_SHUTDOWN) {
-		debug_log("%s-temperature shutdown occurs.\n", below ? "Below" : "Over");
-		request_shutdown(false, below ? ACTION_REASON_BELOW_TEMPERATURE : ACTION_REASON_OVER_TEMPERATURE);
-	}
-}
-
-
-// Callback when temperature is below theshold
-void ts_below_temperature_callback(void) {
-	perform_temp_action(conf_get(CONF_BELOW_TEMP_ACTION), true, false);
-}
-
-
-// Callback when temperature is over threshold
-void ts_over_temperature_callback(void) {
-	perform_temp_action(conf_get(CONF_OVER_TEMP_ACTION), false, false);
-}
-
-
-// Callback to check Vin for possible state transition
-int64_t voltage_check_callback(alarm_id_t id, void *user_data) {
-    if (power_source_polling() == POWER_RECOVER_STARTUP) {
-        cancel_alarm(postponed_action_alarm_id);
-        postponed_action_alarm_id = -1;
-    }
-    return VOLTAGE_CHECK_INTERVAL_US;
 }
 
 
@@ -346,6 +216,8 @@ int main() {
         // TMP112 register reads during ts_init() clear pending alerts.
         hibernate_ts_alert_status = ts_capture_alert_status();
     }
+
+    action_scheduler_init();
 
     rtc_init(rtc_alarm_occuried_callback); // Initialize RTC
     dst_register_config_callbacks();
@@ -475,6 +347,8 @@ int main() {
     board_init();
     tud_init(BOARD_TUD_RHPORT);
 
+    action_scheduler_process_task();
+
     bool auto_start = false;
 	const char * reason = NULL;
 
@@ -505,7 +379,7 @@ int main() {
     dst_schedule_active_check();
 
     // Keep checking voltage
-    add_alarm_in_us(VOLTAGE_CHECK_INTERVAL_US, voltage_check_callback, NULL, true);
+    action_scheduler_start_voltage_check();
 
     // Main loop
     while (true) {
@@ -517,6 +391,7 @@ int main() {
         if (ts_take_gpio_alert()) {
             ts_process_alert();
         }
+        action_scheduler_process_task();      // Process deferred alarm, temp retry, and voltage polling tasks
         rtc_process_pending_alarm_conf();  // Process deferred alarm configurations
         if (rtc_take_gpio_alarm()) {
             bool changed = dst_process_due_transition();
@@ -551,6 +426,7 @@ int main() {
         if (current_rpi_state == STATE_OFF) {
             // Let the deferred writer retry before another forced sleep attempt.
             if (!rtc_has_pending_alarm_conf() &&
+                !action_scheduler_has_pending_startup() &&
                 (hibernate_is_forced_entry_requested() || hibernate_can_enter())) {
     		    debug_log("Entering hibernation...\n");
                 int rc = hibernate_enter();
