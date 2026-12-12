@@ -569,9 +569,15 @@ int i2c_read_blocking(i2c_inst_t *i2c, uint8_t addr, uint8_t *dst, size_t len, b
 
 /* --- Optional weak USB / stdio / board stubs --- */
 
+stdio_driver_t stdio_usb = {.dummy = 0};
+
 __attribute__((weak)) void stdio_init_all(void) {}
 __attribute__((weak)) void stdio_deinit_all(void) {}
 __attribute__((weak)) void stdio_flush(void) {}
+__attribute__((weak)) void stdio_set_driver_enabled(stdio_driver_t *driver, bool enabled) {
+    (void)driver;
+    (void)enabled;
+}
 __attribute__((weak)) void board_init(void) {}
 __attribute__((weak)) bool tud_init(uint8_t rhport) { (void)rhport; return true; }
 __attribute__((weak)) void tud_task(void) {}
@@ -581,5 +587,12 @@ __attribute__((weak)) bool tud_msc_start_stop_cb(uint8_t lun, uint8_t power_cond
     (void)power_condition;
     (void)start;
     (void)load_eject;
+    return true;
+}
+__attribute__((weak)) bool tud_msc_set_sense(uint8_t lun, uint8_t sense_key, uint8_t add_sense_code, uint8_t add_sense_qualifier) {
+    (void)lun;
+    (void)sense_key;
+    (void)add_sense_code;
+    (void)add_sense_qualifier;
     return true;
 }

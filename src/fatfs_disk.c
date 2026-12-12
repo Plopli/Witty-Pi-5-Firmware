@@ -52,11 +52,9 @@ DRESULT disk_read(BYTE drv, BYTE *buff, LBA_t sector, UINT count) {
         return RES_PARERR;
     }
 
-    flash_fatfs_read(
-        sector,
-        (uint8_t *)buff,
-        FAT_BLOCK_SIZE * count
-    );
+    if (!flash_fatfs_read(sector, (uint8_t *)buff, FAT_BLOCK_SIZE * count)) {
+        return RES_ERROR;
+    }
 
     return RES_OK;
 }
@@ -72,11 +70,9 @@ DRESULT disk_write(BYTE drv, const BYTE *buff, LBA_t sector, UINT count) {
 
     usb_msc_ensure_ejected();   // Eject USB MSC device first
 
-    flash_fatfs_write(
-        sector,
-        (uint8_t *)buff,
-        FAT_BLOCK_SIZE * count
-    );
+    if (!flash_fatfs_write(sector, (uint8_t *)buff, FAT_BLOCK_SIZE * count)) {
+        return RES_ERROR;
+    }
 
     return RES_OK;
 }

@@ -106,6 +106,13 @@ bool tud_msc_start_stop_cb(uint8_t lun, uint8_t power_condition, bool start, boo
 }
 
 
+static bool msc_range_is_valid(uint32_t lba, uint32_t offset, uint32_t bufsize) {
+    const uint64_t total_size = (uint64_t)FAT_BLOCK_NUM * (uint64_t)FAT_BLOCK_SIZE;
+    uint64_t start = (uint64_t)lba * (uint64_t)FAT_BLOCK_SIZE + (uint64_t)offset;
+    return start <= total_size && (uint64_t)bufsize <= (total_size - start);
+}
+
+
 /**
  * Callback invoked when received READ10 command.
  * Copy disk's data to buffer (up to bufsize) and return number of copied bytes.
@@ -116,11 +123,14 @@ int32_t tud_msc_read10_cb(uint8_t lun, uint32_t lba, uint32_t offset, void* buff
         tud_msc_set_sense(lun, SCSI_SENSE_NOT_READY, 0x3a, 0x00);
         return -1;
     }
-    if (lba >= FAT_BLOCK_NUM) {
-        debug_log("read10 out of ramdisk: lba=%u\n", lba);
+    if (!msc_range_is_valid(lba, offset, bufsize)) {
+        debug_log("read10 out of ramdisk: lba=%u offset=%u size=%u\n", lba, offset, bufsize);
+        tud_msc_set_sense(lun, SCSI_SENSE_ILLEGAL_REQUEST, 0x21, 0x00);
         return -1;
     }
-    flash_fatfs_read(lba, buffer, bufsize);
+    if (!flash_fatfs_read_offset(lba, offset, buffer, bufsize)) {
+        return -1;
+    }
 
     return (int32_t) bufsize;
 }
@@ -155,8 +165,9 @@ int32_t tud_msc_write10_cb(uint8_t lun, uint32_t lba, uint32_t offset, uint8_t* 
         return -1;
     }
 
-    if (lba >= FAT_BLOCK_NUM) {
-        printf("write10 out of ramdisk: lba=%u\n", lba);
+    if (!msc_range_is_valid(lba, offset, bufsize)) {
+        printf("write10 out of ramdisk: lba=%u offset=%u size=%u\n", lba, offset, bufsize);
+        tud_msc_set_sense(lun, SCSI_SENSE_ILLEGAL_REQUEST, 0x21, 0x00);
         return -1;
     }
 
@@ -165,7 +176,9 @@ int32_t tud_msc_write10_cb(uint8_t lun, uint32_t lba, uint32_t offset, uint8_t* 
         mount_fatfs();    // mount the FS again
     }
 
-    flash_fatfs_write(lba, buffer, bufsize);
+    if (!flash_fatfs_write_offset(lba, offset, buffer, bufsize)) {
+        return -1;
+    }
 
     return (int32_t)bufsize;
 }

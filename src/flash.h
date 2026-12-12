@@ -53,6 +53,18 @@ bool flash_fatfs_read(int block, uint8_t *buffer, size_t buffer_size);
 
 
 /**
+ * Read from specific block plus byte offset into buffer
+ *
+ * @param block The block offset
+ * @param offset The byte offset within/beyond block
+ * @param buffer Pointer to buffer
+ * @param buffer_size Size of buffer
+ * @return true if read succeed, false on invalid range or arguments
+ */
+bool flash_fatfs_read_offset(uint32_t block, uint32_t offset, uint8_t *buffer, size_t buffer_size);
+
+
+/**
  * Write data in buffer to specific block
  * 
  * @param block The block offset
@@ -61,6 +73,18 @@ bool flash_fatfs_read(int block, uint8_t *buffer, size_t buffer_size);
  * @return true if write succeed
  */
 bool flash_fatfs_write(int block, uint8_t *buffer, size_t buffer_size);
+
+
+/**
+ * Write data in buffer to specific block plus byte offset
+ *
+ * @param block The block offset
+ * @param offset The byte offset within/beyond block
+ * @param buffer Pointer to buffer
+ * @param buffer_size Size of buffer
+ * @return true if write succeed, false on invalid range or arguments
+ */
+bool flash_fatfs_write_offset(uint32_t block, uint32_t offset, const uint8_t *buffer, size_t buffer_size);
 
 
 #endif

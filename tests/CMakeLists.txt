@@ -142,3 +142,16 @@ add_wp5_unit_test(unit_conf
     unit/test_conf.c
     ${WP5_SRC_DIR}/conf.c
 )
+
+add_wp5_unit_test(unit_usb_msc
+    unit/test_usb_msc.c
+    ${WP5_SRC_DIR}/usb_msc_device.c
+)
+
+add_wp5_unit_test(unit_flash
+    unit/test_flash.c
+    ${WP5_SRC_DIR}/flash.c
+)
+target_compile_definitions(unit_flash PRIVATE
+    WP5_TEST_FLASH_XIP=1
+)

@@ -150,6 +150,43 @@ void flash_fatfs_init(void) {
 }
 
 
+static bool flash_fatfs_calc_range(uint32_t block, uint32_t offset, size_t buffer_size, uint32_t *start_addr_out) {
+    const uint64_t total_size = (uint64_t)FAT_BLOCK_NUM * (uint64_t)FAT_BLOCK_SIZE;
+    uint64_t start = (uint64_t)block * (uint64_t)FAT_BLOCK_SIZE + (uint64_t)offset;
+    if (start > total_size || (uint64_t)buffer_size > total_size - start) {
+        return false;
+    }
+    *start_addr_out = (uint32_t)start;
+    return true;
+}
+
+
+/**
+ * Read from specific block plus byte offset into buffer
+ *
+ * @param block The block offset
+ * @param offset The byte offset within/beyond block
+ * @param buffer Pointer to buffer
+ * @param buffer_size Size of buffer
+ * @return true if read succeed, false on invalid range or arguments
+ */
+bool flash_fatfs_read_offset(uint32_t block, uint32_t offset, uint8_t *buffer, size_t buffer_size) {
+    if (buffer_size > 0 && buffer == NULL) {
+        return false;
+    }
+    uint32_t start_addr = 0;
+    if (!flash_fatfs_calc_range(block, offset, buffer_size, &start_addr)) {
+        return false;
+    }
+    if (buffer_size == 0) {
+        return true;
+    }
+    const uint8_t *data = (const uint8_t *)(XIP_BASE + FLASH_FAT_OFFSET + start_addr);
+    memcpy(buffer, data, buffer_size);
+    return true;
+}
+
+
 /**
  * Read specific block into buffer
  * 
@@ -159,8 +196,89 @@ void flash_fatfs_init(void) {
  * @return true if read succeed
  */
 bool flash_fatfs_read(int block, uint8_t *buffer, size_t buffer_size) {
-    const uint8_t *data = (uint8_t *)(XIP_BASE + FLASH_FAT_OFFSET + FAT_BLOCK_SIZE * block);
-    memcpy(buffer, data, buffer_size);
+    if (block < 0) {
+        return false;
+    }
+    return flash_fatfs_read_offset((uint32_t)block, 0u, buffer, buffer_size);
+}
+
+
+/**
+ * Write data in buffer to specific block plus byte offset
+ *
+ * @param block The block offset
+ * @param offset The byte offset within/beyond block
+ * @param buffer Pointer to buffer
+ * @param buffer_size Size of buffer
+ * @return true if write succeed, false on invalid range or arguments
+ */
+bool flash_fatfs_write_offset(uint32_t block, uint32_t offset, const uint8_t *buffer, size_t buffer_size) {
+    if (buffer_size > 0 && buffer == NULL) {
+        return false;
+    }
+    uint32_t start_addr = 0;
+    if (!flash_fatfs_calc_range(block, offset, buffer_size, &start_addr)) {
+        return false;
+    }
+    if (buffer_size == 0) {
+        return true;
+    }
+
+    control_led(true, 0);
+
+    // Calculate the start and end flash sector
+    uint32_t end_addr = start_addr + (uint32_t)buffer_size;
+    uint32_t start_flash_sector = start_addr / FLASH_SECTOR_SIZE;
+    uint32_t end_flash_sector = (end_addr - 1u) / FLASH_SECTOR_SIZE;
+
+    // Temporary buffer for storing a whole flash sector
+    uint8_t sector_buffer[FLASH_SECTOR_SIZE];
+
+    // Pause external I2C slave
+    bool i2c_pause_acquired = i2c_external_slave_pause();
+
+    // Temporarily disable USB and interrupts to avoid interference
+    stdio_set_driver_enabled(&stdio_usb, false);
+    uint32_t ints = save_and_disable_interrupts();
+
+    // Process every affected flash sector
+    for (uint32_t curr_sector = start_flash_sector; curr_sector <= end_flash_sector; curr_sector++) {
+        // Read current flash sector
+        uint32_t curr_sector_addr = FLASH_FAT_OFFSET + (curr_sector * FLASH_SECTOR_SIZE);
+        memcpy(sector_buffer, (const uint8_t *)(XIP_BASE + curr_sector_addr), FLASH_SECTOR_SIZE);
+
+        // Calculate the range to be updated in current sector
+        uint32_t sector_start_offset = (curr_sector == start_flash_sector) ?
+            (start_addr % FLASH_SECTOR_SIZE) : 0u;
+        uint32_t sector_end_offset = (curr_sector == end_flash_sector) ?
+            (end_addr % FLASH_SECTOR_SIZE) : FLASH_SECTOR_SIZE;
+        if (sector_end_offset == 0u) sector_end_offset = FLASH_SECTOR_SIZE;
+
+        // Calculate the data offset in source buffer for the current flash sector
+        uint32_t buffer_offset = (curr_sector * FLASH_SECTOR_SIZE + sector_start_offset) - start_addr;
+
+        // Update sector buffer accordingly
+        uint32_t update_size = sector_end_offset - sector_start_offset;
+        memcpy(sector_buffer + sector_start_offset,
+               buffer + buffer_offset,
+               update_size);
+
+        // Erase and rewrite the whole sector
+        flash_range_erase(curr_sector_addr, FLASH_SECTOR_SIZE);
+        flash_range_program(curr_sector_addr, sector_buffer, FLASH_SECTOR_SIZE);
+    }
+
+    // Restore interrupts and USB
+    restore_interrupts(ints);
+    stdio_set_driver_enabled(&stdio_usb, true);
+
+    // Resume external I2C slave
+    if (i2c_pause_acquired) {
+        i2c_external_slave_resume();
+    }
+
+    control_led(false, 0);
+
     return true;
 }
 
@@ -174,65 +292,8 @@ bool flash_fatfs_read(int block, uint8_t *buffer, size_t buffer_size) {
  * @return true if write succeed
  */
 bool flash_fatfs_write(int block, uint8_t *buffer, size_t buffer_size) {
-    
-    control_led(true, 0);
-    
-    // Calculate the start and end flash sector
-    uint32_t start_addr = block * FAT_BLOCK_SIZE;
-    uint32_t end_addr = start_addr + buffer_size;
-    int start_flash_sector = start_addr / FLASH_SECTOR_SIZE;
-    int end_flash_sector = (end_addr - 1) / FLASH_SECTOR_SIZE;
-    
-    // Temporary buffer for storing a whole flash sector
-    uint8_t sector_buffer[FLASH_SECTOR_SIZE];
-    
-    // Pause external I2C slave
-    bool i2c_pause_acquired = i2c_external_slave_pause();
-    
-    // Temporarily disable USB and interrupts to avoid interference
-    stdio_set_driver_enabled(&stdio_usb, false);
-    uint32_t ints = save_and_disable_interrupts();
-    
-    // Process every affected flash sector
-    for (int curr_sector = start_flash_sector; curr_sector <= end_flash_sector; curr_sector++) {
-        // Read current flash sector
-        uint32_t curr_sector_addr = FLASH_FAT_OFFSET + (curr_sector * FLASH_SECTOR_SIZE);
-        memcpy(sector_buffer, (uint8_t *)(XIP_BASE + curr_sector_addr), FLASH_SECTOR_SIZE);
-        
-        // Calculate the range to be updated in current sector
-        uint32_t sector_start_offset = (curr_sector == start_flash_sector) ? 
-            (start_addr % FLASH_SECTOR_SIZE) : 0;
-        uint32_t sector_end_offset = (curr_sector == end_flash_sector) ? 
-            (end_addr % FLASH_SECTOR_SIZE) : FLASH_SECTOR_SIZE;
-        if (sector_end_offset == 0) sector_end_offset = FLASH_SECTOR_SIZE;
-        
-        // Calculate the data offset in source buffer for the current flash sector
-        uint32_t buffer_offset = (curr_sector * FLASH_SECTOR_SIZE + sector_start_offset) - start_addr;
-        
-        // Update sector buffer acordingly
-        uint32_t update_size = sector_end_offset - sector_start_offset;
-        memcpy(sector_buffer + sector_start_offset, 
-               buffer + buffer_offset, 
-               update_size);
-        
-        //debug_log("Update flash sector %d from %d to %d\n", curr_sector, sector_start_offset, sector_start_offset + update_size);       
-        
-        
-        // Erase and rewrite the whole sector
-        flash_range_erase(curr_sector_addr, FLASH_SECTOR_SIZE);
-        flash_range_program(curr_sector_addr, sector_buffer, FLASH_SECTOR_SIZE);
+    if (block < 0) {
+        return false;
     }
-        
-    // Restore interupts and USB
-    restore_interrupts(ints);
-    stdio_set_driver_enabled(&stdio_usb, true);
-    
-    // Resume external I2C slave
-    if (i2c_pause_acquired) {
-        i2c_external_slave_resume();
-    }
-    
-    control_led(false, 0);
-    
-    return true;
+    return flash_fatfs_write_offset((uint32_t)block, 0u, buffer, buffer_size);
 }
