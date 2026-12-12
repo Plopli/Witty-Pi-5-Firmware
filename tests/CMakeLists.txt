@@ -165,3 +165,9 @@ add_wp5_unit_test(unit_adc
     unit/test_adc.c
     ${WP5_SRC_DIR}/adc.c
 )
+
+add_wp5_unit_test(unit_script
+    unit/test_script.c
+    ${WP5_SRC_DIR}/script.c
+    ${WP5_SRC_DIR}/dst_time.c
+)

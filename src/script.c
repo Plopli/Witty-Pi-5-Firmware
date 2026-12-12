@@ -49,16 +49,27 @@ bool schedule_was_processed_this_boot(void) {
 
 // Parse YYYY-MM-DD HH:mm:ss string to DateTime
 bool str_to_datetime(const char* str, DateTime* dt) {
+    if (!str || !dt) {
+        return false;
+    }
     int year, month, day, hour, min, sec;
     if (sscanf(str, "%d-%d-%d %d:%d:%d", &year, &month, &day, &hour, &min, &sec) != 6) {
         return false;
     }
-    dt->year = year;
-    dt->month = month;
-    dt->day = day;
-    dt->hour = hour;
-    dt->min = min;
-    dt->sec = sec;
+    if (year < 2000 || year > 2099 ||
+        month < 1 || month > 12 ||
+        day < 1 || day > get_days_in_month(year, month) ||
+        hour < 0 || hour > 23 ||
+        min < 0 || min > 59 ||
+        sec < 0 || sec > 59) {
+        return false;
+    }
+    dt->year = (int16_t)year;
+    dt->month = (int8_t)month;
+    dt->day = (int8_t)day;
+    dt->hour = (int8_t)hour;
+    dt->min = (int8_t)min;
+    dt->sec = (int8_t)sec;
     return true;
 }
 
@@ -137,6 +148,9 @@ static bool append_action(Action *actions, int *num_actions, bool is_up, uint64_
  * @return true if parsing was successful, false otherwise
  */
 bool parse_wpi_script(const char* script_text, Action* actions, int* num_actions, int64_t cur_time) {
+    if (!script_text || !actions || !num_actions) {
+        return false;
+    }
     DateTime begin_dt = {0};
     DateTime end_dt = {0};
     int64_t begin_time = 0;
@@ -260,15 +274,31 @@ bool parse_wpi_script(const char* script_text, Action* actions, int* num_actions
         debug_log("Error: Missing required BEGIN, END or state definitions\n");
         return false;
     }
+    if (end_time <= begin_time) {
+        debug_log("Error: END time must be after BEGIN time\n");
+        return false;
+    }
 
     // Calculate cycle period and skip cycles in the past (shift the BEGIN time)
     int64_t current_time = begin_time;
     int64_t period = 0;
     for (int i = 0; i < state_count; i++) {
+        if (states[i].duration < 0) {
+            return false;
+        }
         period += states[i].duration;
     }
-    while (current_time + period <= cur_time) {
-        current_time += period;
+    if (period <= 0) {
+        debug_log("Error: Script cycle period must be positive\n");
+        return false;
+    }
+    if (current_time + period <= cur_time) {
+        int64_t skip_cycles = (cur_time - current_time) / period;
+        current_time += skip_cycles * period;
+    }
+    if (current_time >= end_time) {
+        *num_actions = 0;
+        return true;
     }
     
     // Generate action list
@@ -635,7 +665,7 @@ bool convert_wpi_to_act(const char* wpi_script_path, const char* act_script_path
     // Load the .wpi file content to RAM
     char* wpi_content = NULL;
     size_t wpi_size = 0;
-    Action actions[WPI_MAX_ACTIONS];
+    Action *actions = NULL;
     int num_actions = 0;
     
     fr = f_open(&wpi_file, wpi_script_path, FA_READ);
@@ -667,8 +697,15 @@ bool convert_wpi_to_act(const char* wpi_script_path, const char* act_script_path
     
     f_close(&wpi_file);
     
+    actions = (Action*)malloc(sizeof(Action) * WPI_MAX_ACTIONS);
+    if (actions == NULL) {
+        free(wpi_content);
+        return false;
+    }
+
     // Parse the .wpi script to generate actions
     if (!parse_wpi_script(wpi_content, actions, &num_actions, cur_time)) {
+        free(actions);
         free(wpi_content);
         return false;
     }
@@ -677,6 +714,7 @@ bool convert_wpi_to_act(const char* wpi_script_path, const char* act_script_path
     // Create/open the output .act file
     fr = f_open(&act_file, act_script_path, FA_WRITE | FA_CREATE_ALWAYS);
     if (fr != FR_OK) {
+        free(actions);
         return false;
     }
     
@@ -684,6 +722,7 @@ bool convert_wpi_to_act(const char* wpi_script_path, const char* act_script_path
     const char* header = "# Converted from .wpi script\n\n";
     fr = f_write(&act_file, header, strlen(header), &bytes_written);
     if (fr != FR_OK || bytes_written != strlen(header)) {
+        free(actions);
         f_close(&act_file);
         return false;
     }
@@ -707,6 +746,7 @@ bool convert_wpi_to_act(const char* wpi_script_path, const char* act_script_path
                               datetime_str);
         
         if (written < 0 || written >= sizeof(output_buffer)) {
+            free(actions);
             f_close(&act_file);
             return false;
         }
@@ -714,11 +754,13 @@ bool convert_wpi_to_act(const char* wpi_script_path, const char* act_script_path
         // Write the line to the output file
         fr = f_write(&act_file, output_buffer, strlen(output_buffer), &bytes_written);
         if (fr != FR_OK || bytes_written != strlen(output_buffer)) {
+            free(actions);
             f_close(&act_file);
             return false;
         }
     }
     
+    free(actions);
     f_close(&act_file);
     return true;
 }
