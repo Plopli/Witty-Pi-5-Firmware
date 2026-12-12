@@ -17,6 +17,8 @@
 
 DEFINE_FFF_GLOBALS;
 
+extern bool log_write(const char *data, size_t len);
+
 FATFS filesystem;
 
 static char captured_file_log[16384];
@@ -165,11 +167,69 @@ static void test_debug_log_post_2000_timestamp_formats_accurately(void) {
     TEST_ASSERT_EQUAL_STRING("[01-01 01:01:01.250] ok 42\n", captured_file_log);
 }
 
+static void test_log_write_uses_irq_lock_and_restores(void) {
+    uint32_t before = mock_pico_get_irq_disable_count();
+
+    TEST_ASSERT_FALSE(mock_pico_are_irqs_disabled());
+    TEST_ASSERT_TRUE(log_write("abc", 3));
+    TEST_ASSERT_EQUAL_UINT32(before + 1, mock_pico_get_irq_disable_count());
+    TEST_ASSERT_FALSE(mock_pico_are_irqs_disabled());
+}
+
+static void test_log_write_rejects_full_and_oversized_without_wraparound(void) {
+    /* Cannot hold > 8192 bytes */
+    char big[8193];
+    memset(big, 'X', sizeof(big));
+    TEST_ASSERT_FALSE(log_write(big, sizeof(big)));
+
+    /* Fill 8000 bytes, then reject 200 more */
+    char chunk[1000];
+    memset(chunk, 'Y', sizeof(chunk));
+    for (int i = 0; i < 8; i++) {
+        TEST_ASSERT_TRUE(log_write(chunk, sizeof(chunk)));
+    }
+    TEST_ASSERT_FALSE(log_write(chunk, 200));
+
+    /* Drain cleanly */
+    drain_ring_buffer();
+}
+
+static void test_ring_buffer_wrap_around_preserves_data_without_oob_read(void) {
+    /* Advance write_idx / read_idx near 8192-byte ring wrap boundary */
+    conf_get_fake.return_val = 0; /* file logging disabled while advancing */
+    char filler[500];
+    memset(filler, '.', sizeof(filler));
+    for (int i = 0; i < 16; i++) {
+        TEST_ASSERT_TRUE(log_write(filler, sizeof(filler)));
+        process_log_task();
+    }
+
+    /* Enable file logging and write 300-byte pattern straddling index 8000..8300 (wraps past 8192) */
+    conf_get_fake.return_val = 1;
+    char pattern[300];
+    for (size_t i = 0; i < sizeof(pattern); i++) {
+        pattern[i] = (char)('A' + (i % 26));
+    }
+    TEST_ASSERT_TRUE(log_write(pattern, sizeof(pattern)));
+
+    /* process_log_task prints wrapped chunks with %.*s (must not read past buffer or clobber byte 0) */
+    process_log_task();
+
+    /* File save must still observe exact uncorrupted 300-byte pattern */
+    captured_file_log_len = 0;
+    save_logs_to_file();
+    TEST_ASSERT_EQUAL_UINT(sizeof(pattern), captured_file_log_len);
+    TEST_ASSERT_EQUAL_MEMORY(pattern, captured_file_log, sizeof(pattern));
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_debug_log_unsynced_pre_2000_timestamp_clamps_safely);
     RUN_TEST(test_debug_log_negative_timestamp_clamps_to_zero);
     RUN_TEST(test_debug_log_overlong_message_truncates_without_overread);
     RUN_TEST(test_debug_log_post_2000_timestamp_formats_accurately);
+    RUN_TEST(test_log_write_uses_irq_lock_and_restores);
+    RUN_TEST(test_log_write_rejects_full_and_oversized_without_wraparound);
+    RUN_TEST(test_ring_buffer_wrap_around_preserves_data_without_oob_read);
     return UNITY_END();
 }

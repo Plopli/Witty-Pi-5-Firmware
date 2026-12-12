@@ -90,11 +90,21 @@ static size_t ms_timestamp_to_str(int64_t ms_timestamp, char *buf, size_t buf_si
 }
 
 bool log_write(const char* data, size_t len) {
+    if (data == NULL) {
+        return false;
+    }
+    if (len == 0) {
+        return true;
+    }
+
+    uint32_t ints = save_and_disable_interrupts();
     uint32_t write_idx = log_buffer.write_idx;
     uint32_t read_idx = log_buffer.read_idx;
+    uint32_t used = write_idx - read_idx;
 
-    if (((write_idx - read_idx) + len) >= BUFFER_SIZE) {
-        return false;   // Message is too long
+    if (len > BUFFER_SIZE || used > BUFFER_SIZE || len > (size_t)(BUFFER_SIZE - used)) {
+        restore_interrupts(ints);
+        return false;   // Message is too long or buffer is full
     }
 
     for (size_t i = 0; i < len; i++) {
@@ -103,7 +113,8 @@ bool log_write(const char* data, size_t len) {
 
     __dmb();
 
-    log_buffer.write_idx = write_idx + len;
+    log_buffer.write_idx = write_idx + (uint32_t)len;
+    restore_interrupts(ints);
 
     return true;
 }
@@ -141,13 +152,24 @@ void process_log_task(void) {
 
     uint32_t read_idx = log_buffer.read_idx;
     uint32_t write_idx = log_buffer.write_idx;
+    uint32_t available = write_idx - read_idx;
+    if (available > BUFFER_SIZE) {
+        read_idx = write_idx - BUFFER_SIZE;
+        available = BUFFER_SIZE;
+    }
 
-    // print message
-    if (read_idx != write_idx) {
-        char bk = log_buffer.buffer[write_idx & BUFFER_MASK];
-        log_buffer.buffer[write_idx & BUFFER_MASK] = '\0';
-        printf("%s", &log_buffer.buffer[read_idx & BUFFER_MASK]);
-        log_buffer.buffer[write_idx & BUFFER_MASK] = bk;
+    // Print message in up to two contiguous chunks without modifying the ring buffer
+    if (available > 0) {
+        uint32_t start = read_idx & BUFFER_MASK;
+        uint32_t first_chunk = BUFFER_SIZE - start;
+        if (first_chunk > available) {
+            first_chunk = available;
+        }
+        printf("%.*s", (int)first_chunk, &log_buffer.buffer[start]);
+        uint32_t second_chunk = available - first_chunk;
+        if (second_chunk > 0) {
+            printf("%.*s", (int)second_chunk, &log_buffer.buffer[0]);
+        }
         read_idx = write_idx;
     }
 

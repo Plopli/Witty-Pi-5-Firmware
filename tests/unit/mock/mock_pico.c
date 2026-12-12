@@ -35,6 +35,7 @@ static uint64_t mock_time_us = 0;
 static uint64_t mock_powman_us = 0;
 static bool mock_in_isr = false;
 static bool mock_irqs_disabled = false;
+static uint32_t mock_irq_disable_count = 0;
 static bool mock_fail_sleep_in_isr = true;
 static uint32_t mock_sleep_in_isr_count = 0;
 static uint64_t mock_sleep_us_total = 0;
@@ -87,6 +88,7 @@ void mock_pico_reset(void) {
     mock_powman_us = 0;
     mock_in_isr = false;
     mock_irqs_disabled = false;
+    mock_irq_disable_count = 0;
     mock_fail_sleep_in_isr = true;
     mock_sleep_in_isr_count = 0;
     mock_sleep_us_total = 0;
@@ -117,6 +119,10 @@ bool mock_pico_is_in_isr(void) {
 
 bool mock_pico_are_irqs_disabled(void) {
     return mock_irqs_disabled;
+}
+
+uint32_t mock_pico_get_irq_disable_count(void) {
+    return mock_irq_disable_count;
 }
 
 void mock_pico_fail_on_sleep_in_isr(bool enabled) {
@@ -454,6 +460,7 @@ void gpio_set_irq_enabled(uint gpio, uint32_t event_mask, bool enabled) {
 uint32_t save_and_disable_interrupts(void) {
     uint32_t prev = mock_irqs_disabled ? 1u : 0u;
     mock_irqs_disabled = true;
+    mock_irq_disable_count++;
     return prev;
 }
 
