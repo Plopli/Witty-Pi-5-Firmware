@@ -108,9 +108,9 @@ void ts_process_alert(void) {
 // Extra processing after configuration is changed
 void on_temp_point_conf_changed(const char *key, uint8_t old_val, uint8_t new_val) {
 	if (strcmp(key, CONF_BELOW_TEMP_POINT) == 0) {
-		ts_set_t_low_mc((int32_t)new_val * 1000);
+		ts_set_t_low_mc((int32_t)(int8_t)new_val * 1000);
 	} else if (strcmp(key, CONF_OVER_TEMP_POINT) == 0) {
-		ts_set_t_high_mc((int32_t)new_val * 1000);
+		ts_set_t_high_mc((int32_t)(int8_t)new_val * 1000);
 	}
 }
 
@@ -134,10 +134,10 @@ void ts_init(gpio_event_callback_t below, gpio_event_callback_t over) {
     over_callback = over;
     gpio_register_callback(GPIO_TS_INT, GPIO_IRQ_EDGE_FALL, ts_alert_occurred);
 
-	ts_set_t_low_mc((int32_t)conf_get(CONF_BELOW_TEMP_POINT) * 1000);
+	ts_set_t_low_mc((int32_t)(int8_t)conf_get(CONF_BELOW_TEMP_POINT) * 1000);
 	register_item_changed_callback(CONF_BELOW_TEMP_POINT, on_temp_point_conf_changed);
 
-	ts_set_t_high_mc((int32_t)conf_get(CONF_OVER_TEMP_POINT) * 1000);
+	ts_set_t_high_mc((int32_t)(int8_t)conf_get(CONF_OVER_TEMP_POINT) * 1000);
 	register_item_changed_callback(CONF_OVER_TEMP_POINT, on_temp_point_conf_changed);
 }
 

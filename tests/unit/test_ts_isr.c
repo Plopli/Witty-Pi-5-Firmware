@@ -1,6 +1,7 @@
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <string.h>
 
 #include "unity.h"
 #include "fff.h"
@@ -16,6 +17,26 @@
 #include "pico/error.h"
 
 DEFINE_FFF_GLOBALS;
+
+extern void on_temp_point_conf_changed(const char *key, uint8_t old_val, uint8_t new_val);
+extern int32_t get_12bits_temperature_mc(uint8_t msb, uint8_t lsb);
+
+static uint8_t fake_vregs[256];
+
+static int8_t capture_set_vreg(uint8_t idx, uint8_t val) {
+    fake_vregs[idx] = val;
+    return 1;
+}
+
+static uint8_t fake_conf_get_negative(const char *key) {
+    if (strcmp(key, CONF_BELOW_TEMP_POINT) == 0) {
+        return (uint8_t)(int8_t)-5; /* 0xFB */
+    }
+    if (strcmp(key, CONF_OVER_TEMP_POINT) == 0) {
+        return (uint8_t)(int8_t)-20; /* 0xEC */
+    }
+    return 0;
+}
 
 static gpio_event_callback_t captured_ts_irq_cb = NULL;
 
@@ -152,10 +173,47 @@ static void test_ts_invalid_smbus_alert_invokes_no_callback(void) {
     TEST_ASSERT_EQUAL_UINT32(0, below_calls);
 }
 
+static void test_ts_init_sign_extends_negative_temperature_setpoints(void) {
+    memset(fake_vregs, 0, sizeof(fake_vregs));
+    RESET_FAKE(set_virtual_register);
+    set_virtual_register_fake.custom_fake = capture_set_vreg;
+    conf_get_fake.custom_fake = fake_conf_get_negative;
+
+    ts_init(on_below_temp, on_over_temp);
+
+    int32_t t_low_mc = get_12bits_temperature_mc(
+        fake_vregs[I2C_VREG_TMP112_TLOW_MSB],
+        fake_vregs[I2C_VREG_TMP112_TLOW_LSB]);
+    int32_t t_high_mc = get_12bits_temperature_mc(
+        fake_vregs[I2C_VREG_TMP112_THIGH_MSB],
+        fake_vregs[I2C_VREG_TMP112_THIGH_LSB]);
+
+    TEST_ASSERT_EQUAL_INT32(-5000, t_low_mc);
+    TEST_ASSERT_EQUAL_INT32(-20000, t_high_mc);
+}
+
+static void test_on_temp_point_conf_changed_handles_negative_and_positive(void) {
+    memset(fake_vregs, 0, sizeof(fake_vregs));
+    RESET_FAKE(set_virtual_register);
+    set_virtual_register_fake.custom_fake = capture_set_vreg;
+
+    on_temp_point_conf_changed(CONF_BELOW_TEMP_POINT, 0, (uint8_t)(int8_t)-5);
+    TEST_ASSERT_EQUAL_INT32(-5000, get_12bits_temperature_mc(
+        fake_vregs[I2C_VREG_TMP112_TLOW_MSB],
+        fake_vregs[I2C_VREG_TMP112_TLOW_LSB]));
+
+    on_temp_point_conf_changed(CONF_OVER_TEMP_POINT, 0, 45);
+    TEST_ASSERT_EQUAL_INT32(45000, get_12bits_temperature_mc(
+        fake_vregs[I2C_VREG_TMP112_THIGH_MSB],
+        fake_vregs[I2C_VREG_TMP112_THIGH_LSB]));
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_ts_gpio_irq_defers_i2c_and_over_temp_callback_out_of_isr);
     RUN_TEST(test_ts_deferred_below_temp_alert_dispatches_below_callback);
     RUN_TEST(test_ts_invalid_smbus_alert_invokes_no_callback);
+    RUN_TEST(test_ts_init_sign_extends_negative_temperature_setpoints);
+    RUN_TEST(test_on_temp_point_conf_changed_handles_negative_and_positive);
     return UNITY_END();
 }
