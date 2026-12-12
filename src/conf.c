@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <ctype.h>
+#include <hardware/sync.h>
 #include <pico/stdlib.h>
 
 #include <ff.h>
@@ -171,6 +172,70 @@ static bool conf_sanitize(conf_obj_t *obj) {
 }
 
 
+static item_changed_callback_t find_callback_in_obj(const conf_obj_t *obj, const char *key) {
+    if (!obj || !key) {
+        return NULL;
+    }
+    for (int i = 0; i < obj->count; i++) {
+        if (strcmp(obj->items[i].key, key) == 0) {
+            return obj->items[i].callback;
+        }
+    }
+    return NULL;
+}
+
+static bool find_value_in_obj(const conf_obj_t *obj, const char *key, uint8_t *val_out) {
+    if (!obj || !key) {
+        return false;
+    }
+    for (int i = 0; i < obj->count; i++) {
+        if (strcmp(obj->items[i].key, key) == 0) {
+            if (val_out) {
+                *val_out = obj->items[i].value;
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+static void apply_config_to_ram(const conf_obj_t *src, bool invoke_callbacks) {
+    if (!src) {
+        return;
+    }
+
+    uint32_t ints = save_and_disable_interrupts();
+    conf_obj_t prev = config;
+    uint8_t count = src->count;
+    if (count > CONF_MAX_ITEMS) {
+        count = CONF_MAX_ITEMS;
+    }
+
+    memset(&config, 0, sizeof(config));
+    for (uint8_t i = 0; i < count; i++) {
+        strncpy(config.items[i].key, src->items[i].key, CONF_MAX_KEY_LENGTH - 1);
+        config.items[i].key[CONF_MAX_KEY_LENGTH - 1] = '\0';
+        config.items[i].value = src->items[i].value;
+        config.items[i].callback = find_callback_in_obj(&prev, config.items[i].key);
+    }
+    config.count = count;
+    restore_interrupts(ints);
+
+    if (invoke_callbacks) {
+        for (uint8_t i = 0; i < config.count; i++) {
+            item_changed_callback_t cb = config.items[i].callback;
+            uint8_t old_val = 0;
+            if (cb != NULL && find_value_in_obj(&prev, config.items[i].key, &old_val)) {
+                uint8_t new_val = config.items[i].value;
+                if (old_val != new_val) {
+                    cb(config.items[i].key, old_val, new_val);
+                }
+            }
+        }
+    }
+}
+
+
 // Copy configuration from one to another
 bool copy_config(conf_obj_t *dest, conf_obj_t *src) {
 
@@ -178,16 +243,25 @@ bool copy_config(conf_obj_t *dest, conf_obj_t *src) {
         return false;
     }
 
-    for (int i = 0; i < src->count; i++) {
-        strcpy(dest->items[i].key, src->items[i].key);
-        dest->items[i].value = src->items[i].value;
+    if (dest == &config) {
+        apply_config_to_ram(src, false);
+        dirty = true;
+        return true;
     }
 
-    dest->count = src->count;
-    
-    if (dest == &config) {
-        dirty = true;
+    uint8_t count = src->count;
+    if (count > CONF_MAX_ITEMS) {
+        count = CONF_MAX_ITEMS;
     }
+    memset(dest, 0, sizeof(*dest));
+    for (uint8_t i = 0; i < count; i++) {
+        strncpy(dest->items[i].key, src->items[i].key, CONF_MAX_KEY_LENGTH - 1);
+        dest->items[i].key[CONF_MAX_KEY_LENGTH - 1] = '\0';
+        dest->items[i].value = src->items[i].value;
+        dest->items[i].callback = NULL;
+    }
+    dest->count = count;
+
     return true;
 }
 
@@ -200,6 +274,7 @@ bool conf_add(conf_obj_t *obj, const char *key, uint8_t value) {
     strncpy(item->key, key, CONF_MAX_KEY_LENGTH - 1);
     item->key[CONF_MAX_KEY_LENGTH - 1] = '\0';
     item->value = value;
+    item->callback = NULL;
     obj->count++;
     
     if (obj == &config) {
@@ -217,9 +292,9 @@ bool conf_remove(conf_obj_t *obj, const char *key) {
     for (uint8_t i = 0; i < obj->count; i++) {
         if (strcmp(obj->items[i].key, key) == 0) {
             for (uint8_t j = i; j < obj->count - 1; j++) {
-                strcpy(obj->items[j].key, obj->items[j+1].key);
-                obj->items[j].value = obj->items[j+1].value;
+                obj->items[j] = obj->items[j + 1];
             }
+            memset(&obj->items[obj->count - 1], 0, sizeof(obj->items[0]));
             obj->count--;
             if (obj == &config) {
                 dirty = true;
@@ -572,7 +647,7 @@ bool conf_save(void) {
  */
 void conf_reset(void) {
     debug_log("Reset configuration.\n");
-    copy_config(&config, &default_config);
+    apply_config_to_ram(&default_config, true);
     dirty = true;
     force_conf_save = true;
 }
@@ -597,23 +672,47 @@ void conf_sync(void) {
         debug_log("conf file is changed.\n");
         conf_obj_t disk_config;
         if (load_from_file(CONF_FILE_PATH, &disk_config) && disk_config.count != 0) {
-            if (dirty) {
+            bool ram_dirty = dirty;
+
+            /* Remove unknown keys that do not exist in default configuration */
+            for (int i = disk_config.count - 1; i >= 0; i--) {
+                if (!conf_contains(&default_config, disk_config.items[i].key)) {
+                    debug_log("Remove configuration item: %s\n", disk_config.items[i].key);
+                    conf_remove(&disk_config, disk_config.items[i].key);
+                    dirty = true;
+                }
+            }
+
+            /* Restore missing default items (prefer dirty RAM value if modified) */
+            for (int i = 0; i < default_config.count; i++) {
+                const char *key = default_config.items[i].key;
+                if (!conf_contains(&disk_config, key)) {
+                    uint8_t val = default_config.items[i].value;
+                    if (ram_dirty && conf_contains(&config, key)) {
+                        val = conf_get_from(&config, key);
+                    }
+                    conf_add(&disk_config, key, val);
+                    dirty = true;
+                }
+            }
+
+            /* Apply RAM changes made since original_config over disk values */
+            if (ram_dirty) {
                 debug_log("RAM conf is changed.\n");
                 for (int i = 0; i < config.count; i++) {
-                    char * key = config.items[i].key;
+                    const char *key = config.items[i].key;
                     uint8_t value = config.items[i].value;
-                    
-                    if (!conf_contains(&disk_config, key)) {
-                        conf_add(&disk_config, key, value);
-                    } else if (conf_get_from(&original_config, key) != value) {
+
+                    if (conf_get_from(&original_config, key) != value) {
                         conf_set_to(&disk_config, key, value);
                     }
                 }
             }
+
             if (conf_sanitize(&disk_config)) {
                 dirty = true;
             }
-            copy_config(&config, &disk_config);
+            apply_config_to_ram(&disk_config, true);
         }
     }
     if (conf_save()) {
