@@ -89,14 +89,21 @@ DRESULT disk_ioctl(BYTE drv, BYTE ctrl, void *buff) {
 
 
 DWORD get_fattime (void) {
-    time_t time = powman_timer_get_ms() / 1000;
-    struct tm *stm = localtime(&time);
-    return (DWORD)(stm->tm_year - 80) << 25 |
-           (DWORD)(stm->tm_mon + 1) << 21 |
-           (DWORD)stm->tm_mday << 16 |
-           (DWORD)stm->tm_hour << 11 |
-           (DWORD)stm->tm_min << 5 |
-           (DWORD)stm->tm_sec >> 1;
+    time_t t = (time_t)(powman_timer_get_ms() / 1000ULL);
+    struct tm *stm = localtime(&t);
+    if (stm == NULL || stm->tm_year < 80) {
+        return ((DWORD)0 << 25) | ((DWORD)1 << 21) | ((DWORD)1 << 16); /* 1980-01-01 00:00:00 */
+    }
+    uint32_t year = (uint32_t)(stm->tm_year - 80);
+    if (year > 127u) {
+        year = 127u;
+    }
+    return ((DWORD)year << 25) |
+           ((DWORD)(stm->tm_mon + 1) << 21) |
+           ((DWORD)stm->tm_mday << 16) |
+           ((DWORD)stm->tm_hour << 11) |
+           ((DWORD)stm->tm_min << 5) |
+           ((DWORD)(stm->tm_sec >> 1));
 }
 
 

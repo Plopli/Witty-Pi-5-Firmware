@@ -6,6 +6,7 @@
 typedef unsigned int UINT;
 typedef unsigned char BYTE;
 typedef unsigned short WORD;
+typedef WORD WCHAR;
 typedef unsigned long DWORD;
 typedef int FRESULT;
 

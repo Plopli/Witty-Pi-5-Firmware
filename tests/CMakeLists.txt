@@ -187,3 +187,8 @@ add_wp5_unit_test(unit_led_dummy_load
     ${WP5_SRC_DIR}/led.c
     ${WP5_SRC_DIR}/dummy_load.c
 )
+
+add_wp5_unit_test(unit_fatfs_disk
+    unit/test_fatfs_disk.c
+    ${WP5_SRC_DIR}/fatfs_disk.c
+)
