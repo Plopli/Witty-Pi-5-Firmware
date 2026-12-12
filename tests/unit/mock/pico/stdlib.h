@@ -7,6 +7,7 @@
 
 #include "pico/types.h"
 #include "pico/error.h"
+#include "pico/stdio.h"
 #include "pico/time.h"
 #include "hardware/gpio.h"
 #include "hardware/timer.h"

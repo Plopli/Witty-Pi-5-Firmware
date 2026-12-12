@@ -132,3 +132,8 @@ add_wp5_unit_test(unit_file_admin
     unit/test_file_admin.c
     ${WP5_SRC_DIR}/file_admin.c
 )
+
+add_wp5_unit_test(unit_log
+    unit/test_log.c
+    ${WP5_SRC_DIR}/log.c
+)

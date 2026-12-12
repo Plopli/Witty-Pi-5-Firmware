@@ -1,0 +1,175 @@
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+#include "unity.h"
+#include "fff.h"
+#include "mock_pico.h"
+
+#include "log.h"
+#include "conf.h"
+#include "rtc.h"
+#include "i2c.h"
+#include "file_admin.h"
+#include "usb_msc_device.h"
+#include "ff.h"
+
+DEFINE_FFF_GLOBALS;
+
+FATFS filesystem;
+
+static char captured_file_log[16384];
+static size_t captured_file_log_len = 0;
+
+FAKE_VOID_FUNC(timestamp_to_datetime, int64_t, DateTime *);
+FAKE_VALUE_FUNC(uint8_t, conf_get, const char *);
+FAKE_VALUE_FUNC(bool, conf_set, const char *, uint8_t);
+FAKE_VALUE_FUNC(bool, i2c_external_slave_pause);
+FAKE_VOID_FUNC(i2c_external_slave_resume);
+FAKE_VALUE_FUNC(bool, i2c_external_slave_is_quiet, uint32_t);
+FAKE_VALUE_FUNC(bool, i2c_download_stream_has_pending_data);
+FAKE_VALUE_FUNC(bool, file_admin_download_is_active);
+FAKE_VALUE_FUNC(bool, is_usb_msc_device_mounted);
+
+FAKE_VALUE_FUNC(FRESULT, f_open, FIL *, const char *, BYTE);
+FAKE_VALUE_FUNC(FRESULT, f_write, FIL *, const void *, UINT, UINT *);
+FAKE_VALUE_FUNC(FRESULT, f_sync, FIL *);
+FAKE_VALUE_FUNC(FRESULT, f_close, FIL *);
+
+static void fake_timestamp_to_datetime(int64_t timestamp, DateTime *dt) {
+    int64_t sec = timestamp;
+    if (sec < 0) {
+        sec = 0;
+    }
+    int64_t days = sec / 86400;
+    int64_t rem = sec % 86400;
+    dt->year = 2000;
+    dt->month = 1;
+    dt->day = (int8_t)(1 + days);
+    dt->hour = (int8_t)(rem / 3600);
+    dt->min = (int8_t)((rem % 3600) / 60);
+    dt->sec = (int8_t)(rem % 60);
+    dt->wday = 6;
+}
+
+static FRESULT capture_f_write(FIL *fp, const void *src, UINT len, UINT *written) {
+    (void)fp;
+    UINT to_copy = len;
+    if (captured_file_log_len + to_copy < sizeof(captured_file_log)) {
+        memcpy(&captured_file_log[captured_file_log_len], src, to_copy);
+        captured_file_log_len += to_copy;
+        captured_file_log[captured_file_log_len] = '\0';
+    }
+    if (written) {
+        *written = len;
+    }
+    return FR_OK;
+}
+
+static void drain_ring_buffer(void) {
+    conf_get_fake.return_val = 1;
+    captured_file_log_len = 0;
+    captured_file_log[0] = '\0';
+    save_logs_to_file();
+    process_log_task();
+    captured_file_log_len = 0;
+    captured_file_log[0] = '\0';
+}
+
+void setUp(void) {
+    mock_pico_reset();
+
+    RESET_FAKE(timestamp_to_datetime);
+    RESET_FAKE(conf_get);
+    RESET_FAKE(conf_set);
+    RESET_FAKE(i2c_external_slave_pause);
+    RESET_FAKE(i2c_external_slave_resume);
+    RESET_FAKE(i2c_external_slave_is_quiet);
+    RESET_FAKE(i2c_download_stream_has_pending_data);
+    RESET_FAKE(file_admin_download_is_active);
+    RESET_FAKE(is_usb_msc_device_mounted);
+    RESET_FAKE(f_open);
+    RESET_FAKE(f_write);
+    RESET_FAKE(f_sync);
+    RESET_FAKE(f_close);
+    FFF_RESET_HISTORY();
+
+    timestamp_to_datetime_fake.custom_fake = fake_timestamp_to_datetime;
+    f_write_fake.custom_fake = capture_f_write;
+    f_open_fake.return_val = FR_OK;
+    f_sync_fake.return_val = FR_OK;
+    f_close_fake.return_val = FR_OK;
+
+    mock_pico_set_time_us(6000000);
+    drain_ring_buffer();
+    RESET_FAKE(timestamp_to_datetime);
+    timestamp_to_datetime_fake.custom_fake = fake_timestamp_to_datetime;
+}
+
+void tearDown(void) {
+}
+
+static void test_debug_log_unsynced_pre_2000_timestamp_clamps_safely(void) {
+    mock_pico_set_powman_ms(1500);
+    conf_get_fake.return_val = 1;
+
+    debug_log("boot\n");
+
+    TEST_ASSERT_EQUAL_UINT(1, timestamp_to_datetime_fake.call_count);
+    TEST_ASSERT_EQUAL_INT64(0, timestamp_to_datetime_fake.arg0_val);
+
+    save_logs_to_file();
+    TEST_ASSERT_EQUAL_STRING("[01-01 00:00:00.500] boot\n", captured_file_log);
+}
+
+static void test_debug_log_negative_timestamp_clamps_to_zero(void) {
+    /* Force powman timer read to 0 and check ms formatting */
+    mock_pico_set_powman_ms(0);
+    conf_get_fake.return_val = 1;
+
+    debug_log("zero\n");
+
+    TEST_ASSERT_EQUAL_INT64(0, timestamp_to_datetime_fake.arg0_val);
+    save_logs_to_file();
+    TEST_ASSERT_EQUAL_STRING("[01-01 00:00:00.000] zero\n", captured_file_log);
+}
+
+static void test_debug_log_overlong_message_truncates_without_overread(void) {
+    char long_msg[401];
+    memset(long_msg, 'A', 400);
+    long_msg[400] = '\0';
+
+    mock_pico_set_powman_ms((uint64_t)TIMESTAMP_2000_01_01 * 1000ULL + 500ULL);
+    conf_get_fake.return_val = 1;
+
+    debug_log("%s", long_msg);
+
+    save_logs_to_file();
+    /* MAX_MESSAGE_SIZE (256) total bytes: 21-char timestamp header + 235 'A' chars */
+    TEST_ASSERT_EQUAL_UINT(256, captured_file_log_len);
+    TEST_ASSERT_EQUAL_INT(0, memcmp(captured_file_log, "[01-01 00:00:00.500] ", 21));
+    for (size_t i = 21; i < 256; i++) {
+        TEST_ASSERT_EQUAL_CHAR('A', captured_file_log[i]);
+    }
+}
+
+static void test_debug_log_post_2000_timestamp_formats_accurately(void) {
+    mock_pico_set_powman_ms(((uint64_t)TIMESTAMP_2000_01_01 + 3661ULL) * 1000ULL + 250ULL);
+    conf_get_fake.return_val = 1;
+
+    debug_log("ok %d\n", 42);
+
+    TEST_ASSERT_EQUAL_INT64(3661, timestamp_to_datetime_fake.arg0_val);
+    save_logs_to_file();
+    TEST_ASSERT_EQUAL_STRING("[01-01 01:01:01.250] ok 42\n", captured_file_log);
+}
+
+int main(void) {
+    UNITY_BEGIN();
+    RUN_TEST(test_debug_log_unsynced_pre_2000_timestamp_clamps_safely);
+    RUN_TEST(test_debug_log_negative_timestamp_clamps_to_zero);
+    RUN_TEST(test_debug_log_overlong_message_truncates_without_overread);
+    RUN_TEST(test_debug_log_post_2000_timestamp_formats_accurately);
+    return UNITY_END();
+}

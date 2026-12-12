@@ -64,11 +64,29 @@ static bool is_log_file_save_urgent(void) {
     return pending_file_bytes > BUFFER_SIZE - MAX_MESSAGE_SIZE;
 }
 
-static void ms_timestamp_to_str(int64_t ms_timestamp, char *buf) {
-    int32_t millisec = ms_timestamp % 1000;
-    DateTime dt;
-    timestamp_to_datetime(ms_timestamp / 1000 - TIMESTAMP_2000_01_01, &dt);
-    sprintf(buf, "%02d-%02d %02d:%02d:%02d.%03d", dt.month, dt.day, dt.hour, dt.min, dt.sec, millisec);
+static size_t ms_timestamp_to_str(int64_t ms_timestamp, char *buf, size_t buf_size) {
+    if (buf == NULL || buf_size == 0) {
+        return 0;
+    }
+    if (ms_timestamp < 0) {
+        ms_timestamp = 0;
+    }
+    int32_t millisec = (int32_t)(ms_timestamp % 1000);
+    int64_t sec_since_2000 = (ms_timestamp / 1000) - TIMESTAMP_2000_01_01;
+    if (sec_since_2000 < 0) {
+        sec_since_2000 = 0;
+    }
+    DateTime dt = {0};
+    timestamp_to_datetime(sec_since_2000, &dt);
+    int n = snprintf(buf, buf_size, "[%02d-%02d %02d:%02d:%02d.%03d] ",
+                     dt.month, dt.day, dt.hour, dt.min, dt.sec, millisec);
+    if (n < 0) {
+        return 0;
+    }
+    if ((size_t)n >= buf_size) {
+        return buf_size - 1;
+    }
+    return (size_t)n;
 }
 
 bool log_write(const char* data, size_t len) {
@@ -97,23 +115,22 @@ bool log_write(const char* data, size_t len) {
  */
 void debug_log(const char* format, ...) {
     char local_buffer[MAX_MESSAGE_SIZE + 1];
-    char time_str[TIME_HEADER_SIZE];
 
     int64_t timestamp = powman_timer_get_ms();
-    ms_timestamp_to_str(timestamp, time_str + 1);
-    time_str[0] = '[';
-    time_str[19] = ']';
-    time_str[20] = ' ';
-    memcpy(local_buffer, time_str, TIME_HEADER_SIZE);
+    size_t header_len = ms_timestamp_to_str(timestamp, local_buffer, sizeof(local_buffer));
+    if (header_len >= sizeof(local_buffer) - 1) {
+        return;
+    }
 
+    size_t msg_cap = sizeof(local_buffer) - header_len;
     va_list args;
     va_start(args, format);
-    int len = vsnprintf(local_buffer + TIME_HEADER_SIZE, sizeof(local_buffer) - TIME_HEADER_SIZE, format, args);
+    int len = vsnprintf(local_buffer + header_len, msg_cap, format, args);
     va_end(args);
 
     if (len > 0) {
-        int total_len = TIME_HEADER_SIZE + len;
-        log_write(local_buffer, total_len);
+        size_t msg_len = ((size_t)len >= msg_cap) ? (msg_cap - 1) : (size_t)len;
+        log_write(local_buffer, header_len + msg_len);
     }
 }
 
@@ -159,7 +176,7 @@ void process_log_task(void) {
             !is_usb_msc_device_mounted() &&
             i2c_quiet;
 
-        if (get_absolute_time() >= SUPPRESS_LOG_FILE_SAVING_US &&
+        if (to_us_since_boot(get_absolute_time()) >= SUPPRESS_LOG_FILE_SAVING_US &&
                 ((emergency_save && emergency_save_allowed) ||
                  normal_save)) {
             save_logs_to_file();
@@ -273,7 +290,7 @@ done:
  */
 void save_logs_to_file_if_urgent(void) {
     if (!is_log_saving_to_file() ||
-        get_absolute_time() < SUPPRESS_LOG_FILE_SAVING_US ||
+        to_us_since_boot(get_absolute_time()) < SUPPRESS_LOG_FILE_SAVING_US ||
         !is_log_file_save_urgent()) {
         return;
     }
