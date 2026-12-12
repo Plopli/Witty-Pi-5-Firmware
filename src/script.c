@@ -19,9 +19,9 @@
 #define WPI_MAX_LINE_LENGTH 	128
 #define WPI_MAX_ACTIONS 		4096
 
-#define ACT_MAX_LINE_LENGTH     32
+#define ACT_MAX_LINE_LENGTH     128
 
-#define SKD_MAX_LINE_LENGTH     32
+#define SKD_MAX_LINE_LENGTH     128
 
 
 typedef struct {
@@ -565,6 +565,7 @@ bool convert_act_to_skd(const char* act_script_path, const char* skd_script_path
     const char* header = "# Converted from .act script\n\n";
     fr = f_write(&skd_file, header, strlen(header), &bytes_written);
     if (fr != FR_OK || bytes_written != strlen(header)) {
+        f_close(&act_file);
         f_close(&skd_file);
         return false;
     }

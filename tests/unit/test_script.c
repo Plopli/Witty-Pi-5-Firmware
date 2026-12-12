@@ -107,7 +107,7 @@ static const char *fake_wpi_data = NULL;
 static size_t fake_wpi_len = 0;
 static char fake_act_out[4096];
 static size_t fake_act_out_len = 0;
-static char fake_skd_lines[8][64];
+static char fake_skd_lines[8][128];
 static size_t fake_skd_line_count = 0;
 static size_t fake_skd_line_pos = 0;
 static int64_t fake_std_now = 0;
@@ -350,6 +350,27 @@ static void test_load_script_returns_false_when_no_future_actions_remain(void) {
     TEST_ASSERT_FALSE(is_script_in_use());
 }
 
+static void test_convert_act_to_skd_closes_both_files_on_header_write_error(void) {
+    f_write_fake.return_val = FR_INT_ERR;
+
+    TEST_ASSERT_FALSE(convert_act_to_skd("/schedule/schedule.act", "/schedule/schedule.skd"));
+    TEST_ASSERT_EQUAL_UINT(2, f_close_fake.call_count);
+}
+
+static void test_convert_act_to_skd_handles_long_inline_comment(void) {
+    fake_skd_line_count = 1;
+    fake_skd_line_pos = 0;
+    snprintf(fake_skd_lines[0], sizeof(fake_skd_lines[0]),
+             "UP 2026-06-15 10:00:00 # a long inline comment exceeding thirty-two chars!\n");
+
+    f_read_line_fake.custom_fake = fake_f_read_line_skd;
+    f_write_fake.custom_fake = fake_f_write_capture;
+
+    TEST_ASSERT_TRUE(convert_act_to_skd("/schedule/schedule.act", "/schedule/schedule.skd"));
+    TEST_ASSERT_EQUAL_UINT(2, f_close_fake.call_count);
+    TEST_ASSERT_NOT_NULL(strstr(fake_act_out, "# a long inline comment exceeding thirty-two chars!"));
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_str_to_datetime_validates_calendar_ranges);
@@ -359,5 +380,7 @@ int main(void) {
     RUN_TEST(test_load_script_schedules_single_remaining_shutdown_action);
     RUN_TEST(test_load_script_schedules_single_remaining_startup_action);
     RUN_TEST(test_load_script_returns_false_when_no_future_actions_remain);
+    RUN_TEST(test_convert_act_to_skd_closes_both_files_on_header_write_error);
+    RUN_TEST(test_convert_act_to_skd_handles_long_inline_comment);
     return UNITY_END();
 }
