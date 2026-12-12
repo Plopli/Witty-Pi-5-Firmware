@@ -415,6 +415,36 @@ static void test_apply_schedule_script_copy_failure_preserves_existing_schedule(
     TEST_ASSERT_EQUAL_UINT(0, load_script_fake.call_count);
 }
 
+static void test_i2c_finish_resets_index_so_single_byte_probe_cannot_desync_writes(void) {
+    /* 1-byte write probe sets register index and issues STOP (I2C_SLAVE_FINISH) without data */
+    mock_pico_i2c_push_rx_byte(I2C_CONF_DEFAULT_ON_DELAY);
+    mock_pico_set_in_isr(true);
+    captured_slave_handler(i2c1, I2C_SLAVE_RECEIVE);
+    captured_slave_handler(i2c1, I2C_SLAVE_FINISH);
+    mock_pico_set_in_isr(false);
+
+    /* Subsequent 2-byte write targets I2C_CONF_POWER_CUT_DELAY with value 0x1E (30) */
+    simulate_i2c_write_reg(I2C_CONF_POWER_CUT_DELAY, 0x1E);
+
+    TEST_ASSERT_EQUAL_UINT(1, conf_set_fake.call_count);
+    TEST_ASSERT_EQUAL_STRING(CONF_POWER_CUT_DELAY, conf_set_fake.arg0_val);
+    TEST_ASSERT_EQUAL_UINT8(0x1E, conf_set_fake.arg1_val);
+}
+
+static void test_i2c_repeated_start_read_after_finish_uses_cached_index(void) {
+    /* Master writes register address + STOP/RESTART, then reads without rewriting index */
+    mock_pico_i2c_push_rx_byte(I2C_FW_ID);
+    mock_pico_set_in_isr(true);
+    captured_slave_handler(i2c1, I2C_SLAVE_RECEIVE);
+    captured_slave_handler(i2c1, I2C_SLAVE_FINISH);
+    captured_slave_handler(i2c1, I2C_SLAVE_REQUEST);
+    captured_slave_handler(i2c1, I2C_SLAVE_FINISH);
+    mock_pico_set_in_isr(false);
+
+    TEST_ASSERT_EQUAL_UINT(1, mock_pico_i2c_tx_count());
+    TEST_ASSERT_EQUAL_HEX8(FIRMWARE_ID, mock_pico_i2c_pop_tx_byte());
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_i2c_slave_request_in_isr_uses_busy_wait_not_sleep);
@@ -432,5 +462,7 @@ int main(void) {
     RUN_TEST(test_apply_schedule_script_rejects_path_traversal);
     RUN_TEST(test_apply_schedule_script_in_place_does_not_delete_source_wpi);
     RUN_TEST(test_apply_schedule_script_copy_failure_preserves_existing_schedule);
+    RUN_TEST(test_i2c_finish_resets_index_so_single_byte_probe_cannot_desync_writes);
+    RUN_TEST(test_i2c_repeated_start_read_after_finish_uses_cached_index);
     return UNITY_END();
 }

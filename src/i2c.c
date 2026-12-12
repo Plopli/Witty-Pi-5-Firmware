@@ -1184,6 +1184,7 @@ static void i2c_slave_handler(i2c_inst_t *i2c, i2c_slave_event_t event) {
         break;
     case I2C_SLAVE_FINISH: // Master has signalled Stop / Restart
         last_external_i2c_active_time = powman_timer_get_ms();
+        i2c_index = -1;
         break;
     default:
         break;
