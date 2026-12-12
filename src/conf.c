@@ -251,7 +251,7 @@ bool conf_contains(conf_obj_t *obj, const char *key) {
  * @return The actual length of generated string
  */
 int conf_serialize(const conf_obj_t *obj, char *buffer, uint16_t buf_size) {
-    if (!obj || !buffer || buf_size < 3) return -1;
+    if (!obj || !buffer || buf_size < 5) return -1;
 
     int pos = 0;
     buffer[pos++] = '{';
@@ -261,23 +261,25 @@ int conf_serialize(const conf_obj_t *obj, char *buffer, uint16_t buf_size) {
         const conf_item_t *item = &obj->items[i];
 
         if (i > 0) {
-            if (pos + 1 >= buf_size) return -1;
+            if (pos + 2 >= buf_size) return -1;
             buffer[pos++] = ',';
             buffer[pos++] = '\n';
         }
 
-        if (pos + strlen(item->key) + 3 >= buf_size) return -1;
+        size_t key_len = strlen(item->key);
+        if ((size_t)pos + key_len + 3 >= buf_size) return -1;
         buffer[pos++] = '"';
-        strcpy(&buffer[pos], item->key);
-        pos += strlen(item->key);
+        memcpy(&buffer[pos], item->key, key_len);
+        pos += (int)key_len;
         buffer[pos++] = '"';
         buffer[pos++] = ':';
 
-        if (pos + 12 >= buf_size) return -1;
-        pos += sprintf(&buffer[pos], "%u", item->value);
+        int written = snprintf(&buffer[pos], (size_t)buf_size - (size_t)pos, "%u", item->value);
+        if (written < 0 || (size_t)pos + (size_t)written >= buf_size) return -1;
+        pos += written;
     }
 
-    if (pos + 1 >= buf_size) return -1;
+    if (pos + 2 >= buf_size) return -1;
     buffer[pos++] = '\n';
     buffer[pos++] = '}';
     buffer[pos] = '\0';
@@ -377,10 +379,13 @@ bool load_from_file(const char *path, conf_obj_t *obj) {
     UINT data_length = 0;
     FRESULT res = f_open(&fp, path, FA_READ);
     if (res == FR_OK) {
-        uint8_t data[CONF_FILE_MAX_SIZE];
-        res = f_read(&fp, data, CONF_FILE_MAX_SIZE, &data_length);
+        char data[CONF_FILE_MAX_SIZE];
+        res = f_read(&fp, data, CONF_FILE_MAX_SIZE - 1, &data_length);
         if (res == FR_OK) {
-            data[data_length] = 0;
+            if (data_length >= CONF_FILE_MAX_SIZE) {
+                data_length = CONF_FILE_MAX_SIZE - 1;
+            }
+            data[data_length] = '\0';
             if (conf_parse(data, obj)) {
                 f_close(&fp);
                 return true;
@@ -403,7 +408,7 @@ bool save_to_file(const char *path, const conf_obj_t *obj) {
     if (!path || !obj) {
         return false;
     }
-    uint8_t data[CONF_FILE_MAX_SIZE];
+    char data[CONF_FILE_MAX_SIZE];
     int length = conf_serialize(obj, data, CONF_FILE_MAX_SIZE);
     if (length <= 0) {
         return false;
@@ -626,7 +631,7 @@ void conf_sync(void) {
  */
 void process_conf_task(void) {
     if (dirty) {
-        if (get_absolute_time() >= SUPPRESS_CONF_FILE_SAVING_US && !is_usb_msc_device_mounted()) {
+        if (to_us_since_boot(get_absolute_time()) >= SUPPRESS_CONF_FILE_SAVING_US && !is_usb_msc_device_mounted()) {
             if (i2c_external_slave_is_quiet(CONF_SAVE_I2C_QUIET_MS)) {
                 conf_sync();
             }

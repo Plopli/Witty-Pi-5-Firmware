@@ -137,3 +137,8 @@ add_wp5_unit_test(unit_log
     unit/test_log.c
     ${WP5_SRC_DIR}/log.c
 )
+
+add_wp5_unit_test(unit_conf
+    unit/test_conf.c
+    ${WP5_SRC_DIR}/conf.c
+)
