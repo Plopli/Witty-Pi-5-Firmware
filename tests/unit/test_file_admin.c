@@ -130,11 +130,60 @@ static void test_delete_passes_bounded_sizes_and_rejects_invalid_packet(void) {
     TEST_ASSERT_EQUAL_UINT(ADMIN_MAX_FILENAME_LEN, i2c_unpack_filename_fake.arg3_val);
 }
 
+static UINT fake_bw_full = 1;
+
+static FRESULT fake_f_write_full_but_error(FIL *fp, const void *src, UINT len, UINT *written) {
+    (void)fp;
+    (void)src;
+    if (written) {
+        *written = fake_bw_full ? len : 0;
+    }
+    return FR_INT_ERR;
+}
+
+static FRESULT fake_f_write_full_ok(FIL *fp, const void *src, UINT len, UINT *written) {
+    (void)fp;
+    (void)src;
+    if (written) {
+        *written = len;
+    }
+    return FR_OK;
+}
+
+static void prepare_valid_upload_packet(void) {
+    const char *pkt = "<test.wpi|ON M5|AA>";
+    size_t len = strlen(pkt);
+    memcpy(fake_upload_buf, pkt, len);
+    i2c_is_upload_buffer_overflowed_fake.return_val = false;
+    i2c_get_upload_buffer_len_fake.return_val = len;
+    i2c_calculate_crc8_fake.return_val = 0xAA;
+    f_open_fake.return_val = FR_OK;
+}
+
+static void test_upload_fails_when_f_write_or_f_close_fails(void) {
+    prepare_valid_upload_packet();
+    fake_bw_full = 1;
+    f_write_fake.custom_fake = fake_f_write_full_but_error;
+    f_close_fake.return_val = FR_OK;
+    TEST_ASSERT_EQUAL_UINT8(ADMIN_STATUS_IO_ERROR, file_admin_upload(4));
+
+    prepare_valid_upload_packet();
+    f_write_fake.custom_fake = fake_f_write_full_ok;
+    f_close_fake.return_val = FR_INT_ERR;
+    TEST_ASSERT_EQUAL_UINT8(ADMIN_STATUS_IO_ERROR, file_admin_upload(4));
+
+    prepare_valid_upload_packet();
+    f_write_fake.custom_fake = fake_f_write_full_ok;
+    f_close_fake.return_val = FR_OK;
+    TEST_ASSERT_EQUAL_UINT8(ADMIN_STATUS_OK, file_admin_upload(4));
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_download_rejects_when_upload_buffer_overflowed);
     RUN_TEST(test_delete_rejects_when_upload_buffer_overflowed);
     RUN_TEST(test_download_passes_bounded_sizes_and_rejects_invalid_packet);
     RUN_TEST(test_delete_passes_bounded_sizes_and_rejects_invalid_packet);
+    RUN_TEST(test_upload_fails_when_f_write_or_f_close_fails);
     return UNITY_END();
 }

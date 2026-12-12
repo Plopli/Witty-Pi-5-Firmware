@@ -357,12 +357,13 @@ uint8_t file_admin_upload(uint8_t dir) {
     }
 
     UINT bw = 0;
+    FRESULT write_res = FR_OK;
     if (content_len > 0) {
-        f_write(&file, content, content_len, &bw);
+        write_res = f_write(&file, content, content_len, &bw);
     }
-    f_close(&file);
+    FRESULT close_res = f_close(&file);
 
-    if (bw == (UINT)content_len) {
+    if (write_res == FR_OK && close_res == FR_OK && bw == (UINT)content_len) {
         debug_log("Uploaded %d bytes to %s\n", content_len, filepath);
         return ADMIN_STATUS_OK;
     }
