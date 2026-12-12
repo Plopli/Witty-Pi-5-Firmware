@@ -20,6 +20,8 @@
 
 DEFINE_FFF_GLOBALS;
 
+extern int64_t sync_powman_timer_callback(alarm_id_t id, void *user_data);
+
 uint8_t current_rpi_state = STATE_OFF;
 
 FAKE_VALUE_FUNC(int, i2c_read_from_slave, uint8_t, uint8_t, uint8_t *, uint32_t);
@@ -202,6 +204,36 @@ static void test_rtc_set_time_requires_7_bytes_written_and_valid_year(void) {
     TEST_ASSERT_TRUE(rtc_set_time(&dt));
 }
 
+static void test_timestamp_to_datetime_clamps_negative_to_2000_01_01(void) {
+    DateTime dt = {0};
+
+    timestamp_to_datetime(-10000, &dt);
+
+    TEST_ASSERT_EQUAL_INT16(2000, dt.year);
+    TEST_ASSERT_EQUAL_INT8(1, dt.month);
+    TEST_ASSERT_EQUAL_INT8(1, dt.day);
+    TEST_ASSERT_EQUAL_INT8(0, dt.hour);
+    TEST_ASSERT_EQUAL_INT8(0, dt.min);
+    TEST_ASSERT_EQUAL_INT8(0, dt.sec);
+    TEST_ASSERT_EQUAL_INT8(6, dt.wday);
+}
+
+static void test_sync_powman_timer_skips_pre_2000_write_to_rtc(void) {
+    RESET_FAKE(i2c_read_from_slave);
+    i2c_read_from_slave_fake.return_val = PICO_ERROR_GENERIC; /* RTC invalid */
+    i2c_write_to_slave_fake.return_val = 7;
+
+    /* Pre-2000 POWMAN time must NOT overwrite RX8025 */
+    mock_pico_set_powman_ms(5000ULL);
+    sync_powman_timer_callback(0, NULL);
+    TEST_ASSERT_EQUAL_UINT(0, i2c_write_to_slave_fake.call_count);
+
+    /* Post-2000 POWMAN time (>= TIMESTAMP_2000_01_01) SHOULD write RX8025 */
+    mock_pico_set_powman_ms(((uint64_t)TIMESTAMP_2000_01_01 + 123ULL) * 1000ULL);
+    sync_powman_timer_callback(0, NULL);
+    TEST_ASSERT_EQUAL_UINT(1, i2c_write_to_slave_fake.call_count);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_can_cur_time_turn_off_rpi_returns_false_when_alarm_unconfigured);
@@ -210,5 +242,7 @@ int main(void) {
     RUN_TEST(test_can_cur_time_turn_off_rpi_returns_false_when_state_on);
     RUN_TEST(test_rtc_get_time_rejects_i2c_error_short_read_and_bad_bcd);
     RUN_TEST(test_rtc_set_time_requires_7_bytes_written_and_valid_year);
+    RUN_TEST(test_timestamp_to_datetime_clamps_negative_to_2000_01_01);
+    RUN_TEST(test_sync_powman_timer_skips_pre_2000_write_to_rtc);
     return UNITY_END();
 }

@@ -168,6 +168,12 @@ int64_t get_total_seconds(DateTime *dt) {
  * @return true if converted successful, false otherwise
  */
 void timestamp_to_datetime(int64_t timestamp, DateTime *dt) {
+    if (!dt) {
+        return;
+    }
+    if (timestamp < 0) {
+        timestamp = 0;
+    }
     int64_t seconds_remaining = timestamp;
     
     // Set initial values
@@ -535,7 +541,10 @@ int64_t sync_powman_timer_callback(alarm_id_t id, void *user_data) {
 		powman_timer_set_ms((ts + TIMESTAMP_2000_01_01) * 1000);
 	} else {
 	    //debug_log("Write POWMAN time to RTC.\n");
-		rtc_set_timestamp(powman_timer_get_ms() / 1000 - TIMESTAMP_2000_01_01);
+	    int64_t powman_sec = (int64_t)(powman_timer_get_ms() / 1000ULL);
+	    if (powman_sec >= TIMESTAMP_2000_01_01) {
+	        rtc_set_timestamp(powman_sec - TIMESTAMP_2000_01_01);
+	    }
 	}
     return 0;
 }
