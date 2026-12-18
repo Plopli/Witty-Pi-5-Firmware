@@ -97,8 +97,13 @@ uint8_t conf_get(const char *key) {
     return 0;
 }
 
+static char last_debug_log[256];
+
 void debug_log(const char *fmt, ...) {
-    (void)fmt;
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(last_debug_log, sizeof(last_debug_log), fmt, args);
+    va_end(args);
 }
 
 static void simulate_i2c_write_reg(uint8_t reg, uint8_t val) {
@@ -136,6 +141,7 @@ static bool request_shutdown_in_thread_with_i2c_pause(bool restart, uint8_t reas
 void setUp(void) {
     mock_pico_reset();
     captured_slave_handler = NULL;
+    last_debug_log[0] = '\0';
 
     RESET_FAKE(wp5_i2c_slave_init);
     RESET_FAKE(wp5_i2c_slave_deinit);
@@ -514,6 +520,18 @@ static void test_heartbeat_throttle_is_monotonic_across_powman_dst_rollback(void
     TEST_ASSERT_EQUAL_UINT(2, reset_heatbeat_checking_timer_fake.call_count);
 }
 
+static void test_i2c_admin_print_product_info_includes_plopli_suffix(void) {
+    simulate_i2c_write_reg(I2C_ADMIN_PASSWORD, (I2C_ADMIN_PWD_CMD_PRINT_PRODUCT_INFO >> 8) & 0xFF);
+    simulate_i2c_write_reg(I2C_ADMIN_COMMAND, I2C_ADMIN_PWD_CMD_PRINT_PRODUCT_INFO & 0xFF);
+
+    i2c_process_pending_admin_command();
+
+    TEST_ASSERT_EQUAL_HEX8(ADMIN_STATUS_OK, simulate_i2c_read_reg(I2C_ADMIN_CONTEXT));
+    TEST_ASSERT_NOT_NULL(strstr(last_debug_log, "(Firmware: V1.8-plopli)"));
+    TEST_ASSERT_EQUAL_UINT8(1, simulate_i2c_read_reg(I2C_FW_VERSION_MAJOR));
+    TEST_ASSERT_EQUAL_UINT8(8, simulate_i2c_read_reg(I2C_FW_VERSION_MINOR));
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_i2c_slave_request_in_isr_uses_busy_wait_not_sleep);
@@ -536,5 +554,6 @@ int main(void) {
     RUN_TEST(test_admin_dir_and_upload_ignored_while_command_pending);
     RUN_TEST(test_i2c_quiet_timing_is_monotonic_across_powman_dst_rollback);
     RUN_TEST(test_heartbeat_throttle_is_monotonic_across_powman_dst_rollback);
+    RUN_TEST(test_i2c_admin_print_product_info_includes_plopli_suffix);
     return UNITY_END();
 }
