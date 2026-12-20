@@ -258,6 +258,56 @@ static void test_on_alarm_conf_changed_tracks_alarm_seconds(void) {
     TEST_ASSERT_TRUE(rtc_has_pending_alarm_conf());
 }
 
+static void test_powman_sync_coalesces_sequential_writes_to_one_sync(void) {
+    /* Clear any pending flag from prior tests */
+    RESET_FAKE(i2c_read_from_slave);
+    i2c_read_from_slave_fake.custom_fake = fake_rtc_i2c_read;
+    rtc_flush_pending_powman_sync();
+    RESET_FAKE(i2c_read_from_slave);
+    i2c_read_from_slave_fake.custom_fake = fake_rtc_i2c_read;
+
+    mock_pico_set_time_us(1000000ULL);
+    for (int i = 0; i < 7; i++) {
+        rtc_schedule_powman_sync();
+        mock_pico_advance_time_us(10000ULL); /* 10 ms between register writes */
+        rtc_process_pending_powman_sync();
+        TEST_ASSERT_EQUAL_UINT(0, i2c_read_from_slave_fake.call_count);
+        TEST_ASSERT_TRUE(rtc_has_pending_powman_sync());
+    }
+
+    /* 89 ms after the 7th write: still pending */
+    mock_pico_advance_time_us(79000ULL);
+    rtc_process_pending_powman_sync();
+    TEST_ASSERT_EQUAL_UINT(0, i2c_read_from_slave_fake.call_count);
+    TEST_ASSERT_TRUE(rtc_has_pending_powman_sync());
+
+    /* 100 ms after the 7th write: rtc_sync_powman_timer() runs once and arms its 100 ms callback */
+    mock_pico_advance_time_us(11000ULL);
+    rtc_process_pending_powman_sync();
+    TEST_ASSERT_FALSE(rtc_has_pending_powman_sync());
+    TEST_ASSERT_EQUAL_UINT(1, mock_pico_active_alarm_count());
+
+    /* After the internal 100 ms alarm fires, RTC is read exactly once */
+    mock_pico_advance_time_us(100000ULL);
+    TEST_ASSERT_EQUAL_UINT(1, i2c_read_from_slave_fake.call_count);
+
+    /* Subsequent poll does not re-sync */
+    mock_pico_advance_time_us(500000ULL);
+    rtc_process_pending_powman_sync();
+    TEST_ASSERT_EQUAL_UINT(1, i2c_read_from_slave_fake.call_count);
+}
+
+static void test_rtc_handles_i2c_timeout_errors_safely(void) {
+    RESET_FAKE(i2c_read_from_slave);
+    RESET_FAKE(i2c_write_to_slave);
+    i2c_read_from_slave_fake.return_val = PICO_ERROR_TIMEOUT;
+    i2c_write_to_slave_fake.return_val = PICO_ERROR_TIMEOUT;
+
+    DateTime dt = {.year = 2026, .month = 6, .day = 15, .hour = 12, .min = 0, .sec = 0, .wday = 1};
+    TEST_ASSERT_FALSE(rtc_get_time(&dt));
+    TEST_ASSERT_FALSE(rtc_set_time(&dt));
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_can_cur_time_turn_off_rpi_returns_false_when_alarm_unconfigured);
@@ -269,5 +319,7 @@ int main(void) {
     RUN_TEST(test_timestamp_to_datetime_clamps_negative_to_2000_01_01);
     RUN_TEST(test_sync_powman_timer_skips_pre_2000_write_to_rtc);
     RUN_TEST(test_on_alarm_conf_changed_tracks_alarm_seconds);
+    RUN_TEST(test_powman_sync_coalesces_sequential_writes_to_one_sync);
+    RUN_TEST(test_rtc_handles_i2c_timeout_errors_safely);
     return UNITY_END();
 }

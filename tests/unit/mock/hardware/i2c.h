@@ -20,6 +20,8 @@ uint8_t i2c_read_byte_raw(i2c_inst_t *i2c);
 void i2c_write_byte_raw(i2c_inst_t *i2c, uint8_t value);
 int i2c_write_blocking(i2c_inst_t *i2c, uint8_t addr, const uint8_t *src, size_t len, bool nostop);
 int i2c_read_blocking(i2c_inst_t *i2c, uint8_t addr, uint8_t *dst, size_t len, bool nostop);
+int i2c_write_timeout_us(i2c_inst_t *i2c, uint8_t addr, const uint8_t *src, size_t len, bool nostop, uint timeout_us);
+int i2c_read_timeout_us(i2c_inst_t *i2c, uint8_t addr, uint8_t *dst, size_t len, bool nostop, uint timeout_us);
 void i2c_set_slave_mode(i2c_inst_t *i2c, bool slave, uint8_t addr);
 
 #endif

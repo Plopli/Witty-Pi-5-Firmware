@@ -28,7 +28,7 @@ static volatile bool ts_gpio_alert_seen = false;
 int get_smbus_alert_status() {
     uint8_t received_byte;
     uint32_t irq_state = save_and_disable_interrupts();
-    int ret = i2c_read_blocking(i2c0, SMBUS_ALERT_RESPONSE_ADDRESS, &received_byte, 1, false);
+    int ret = i2c_read_timeout_us(i2c0, SMBUS_ALERT_RESPONSE_ADDRESS, &received_byte, 1, false, I2C_MASTER_TIMEOUT_US);
     restore_interrupts(irq_state);
     if (ret != 1) {
         return -1;

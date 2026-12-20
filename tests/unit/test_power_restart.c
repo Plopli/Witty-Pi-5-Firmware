@@ -49,6 +49,8 @@ FAKE_VALUE_FUNC(bool, load_and_schedule_alarm, bool);
 FAKE_VALUE_FUNC(uint8_t, rtc_get_alarm_type);
 FAKE_VALUE_FUNC(bool, rtc_has_pending_alarm_conf);
 FAKE_VALUE_FUNC(bool, rtc_flush_pending_alarm_conf);
+FAKE_VALUE_FUNC(bool, rtc_has_pending_powman_sync);
+FAKE_VOID_FUNC(rtc_flush_pending_powman_sync);
 FAKE_VOID_FUNC(rtc_restore_alarm_type_after_hibernate, uint8_t);
 FAKE_VALUE_FUNC(bool, can_cur_time_turn_off_rpi);
 
@@ -117,6 +119,8 @@ void setUp(void) {
     RESET_FAKE(rtc_get_alarm_type);
     RESET_FAKE(rtc_has_pending_alarm_conf);
     RESET_FAKE(rtc_flush_pending_alarm_conf);
+    RESET_FAKE(rtc_has_pending_powman_sync);
+    RESET_FAKE(rtc_flush_pending_powman_sync);
     RESET_FAKE(rtc_restore_alarm_type_after_hibernate);
     RESET_FAKE(can_cur_time_turn_off_rpi);
     RESET_FAKE(can_temperature_turn_off_rpi);
@@ -151,6 +155,7 @@ void setUp(void) {
     rtc_get_alarm_type_fake.return_val = ALARM_TYPE_NONE;
     rtc_has_pending_alarm_conf_fake.return_val = false;
     rtc_flush_pending_alarm_conf_fake.return_val = true;
+    rtc_has_pending_powman_sync_fake.return_val = false;
     can_cur_time_turn_off_rpi_fake.return_val = false;
     can_temperature_turn_off_rpi_fake.return_val = false;
     load_script_fake.return_val = false;

@@ -52,7 +52,7 @@ FAKE_VALUE_FUNC(uint8_t, get_virtual_register, uint8_t);
 FAKE_VALUE_FUNC(int8_t, set_virtual_register, uint8_t, uint8_t);
 FAKE_VALUE_FUNC(uint8_t, conf_get, const char *);
 FAKE_VALUE_FUNC(bool, register_item_changed_callback, const char *, item_changed_callback_t);
-FAKE_VALUE_FUNC(int, i2c_read_blocking, i2c_inst_t *, uint8_t, uint8_t *, size_t, bool);
+FAKE_VALUE_FUNC(int, i2c_read_timeout_us, i2c_inst_t *, uint8_t, uint8_t *, size_t, bool, uint);
 
 static uint32_t below_calls;
 static uint32_t over_calls;
@@ -70,12 +70,13 @@ static void on_over_temp(void) {
     over_was_in_isr = mock_pico_is_in_isr();
 }
 
-static int mock_smbus_alert_read_ok(i2c_inst_t *i2c, uint8_t addr, uint8_t *dst, size_t len, bool nostop) {
+static int mock_smbus_alert_read_ok(i2c_inst_t *i2c, uint8_t addr, uint8_t *dst, size_t len, bool nostop, uint timeout_us) {
     (void)i2c;
     (void)addr;
     (void)nostop;
     TEST_ASSERT_TRUE(mock_pico_are_irqs_disabled());
     TEST_ASSERT_EQUAL_UINT(1, len);
+    TEST_ASSERT_EQUAL_UINT(I2C_MASTER_TIMEOUT_US, timeout_us);
     *dst = fake_alert_byte;
     return 1;
 }
@@ -98,7 +99,7 @@ void setUp(void) {
     RESET_FAKE(set_virtual_register);
     RESET_FAKE(conf_get);
     RESET_FAKE(register_item_changed_callback);
-    RESET_FAKE(i2c_read_blocking);
+    RESET_FAKE(i2c_read_timeout_us);
     FFF_RESET_HISTORY();
 
     gpio_register_callback_fake.custom_fake = capture_gpio_register_callback;
@@ -110,7 +111,7 @@ void setUp(void) {
 
     RESET_FAKE(get_virtual_register);
     RESET_FAKE(set_virtual_register);
-    RESET_FAKE(i2c_read_blocking);
+    RESET_FAKE(i2c_read_timeout_us);
 }
 
 void tearDown(void) {
@@ -121,20 +122,20 @@ static void test_ts_gpio_irq_defers_i2c_and_over_temp_callback_out_of_isr(void) 
     captured_ts_irq_cb();
     mock_pico_set_in_isr(false);
 
-    TEST_ASSERT_EQUAL_UINT(0, i2c_read_blocking_fake.call_count);
+    TEST_ASSERT_EQUAL_UINT(0, i2c_read_timeout_us_fake.call_count);
     TEST_ASSERT_EQUAL_UINT(0, get_virtual_register_fake.call_count);
     TEST_ASSERT_EQUAL_UINT32(0, over_calls);
     TEST_ASSERT_EQUAL_UINT32(0, below_calls);
     TEST_ASSERT_TRUE(ts_has_pending_alert());
 
     fake_alert_byte = (TMP112_ADDRESS << 1) | 0u; /* over-temperature alert */
-    i2c_read_blocking_fake.custom_fake = mock_smbus_alert_read_ok;
+    i2c_read_timeout_us_fake.custom_fake = mock_smbus_alert_read_ok;
 
     TEST_ASSERT_TRUE(ts_take_gpio_alert());
     TEST_ASSERT_FALSE(ts_has_pending_alert());
     ts_process_alert();
 
-    TEST_ASSERT_EQUAL_UINT(1, i2c_read_blocking_fake.call_count);
+    TEST_ASSERT_EQUAL_UINT(1, i2c_read_timeout_us_fake.call_count);
     TEST_ASSERT_FALSE(mock_pico_are_irqs_disabled());
     TEST_ASSERT_EQUAL_UINT32(1, over_calls);
     TEST_ASSERT_EQUAL_UINT32(0, below_calls);
@@ -148,7 +149,7 @@ static void test_ts_deferred_below_temp_alert_dispatches_below_callback(void) {
     mock_pico_set_in_isr(false);
 
     fake_alert_byte = (TMP112_ADDRESS << 1) | 1u; /* below-temperature alert */
-    i2c_read_blocking_fake.custom_fake = mock_smbus_alert_read_ok;
+    i2c_read_timeout_us_fake.custom_fake = mock_smbus_alert_read_ok;
 
     TEST_ASSERT_TRUE(ts_take_gpio_alert());
     ts_process_alert();
@@ -163,12 +164,12 @@ static void test_ts_invalid_smbus_alert_invokes_no_callback(void) {
     captured_ts_irq_cb();
     mock_pico_set_in_isr(false);
 
-    i2c_read_blocking_fake.return_val = PICO_ERROR_GENERIC;
+    i2c_read_timeout_us_fake.return_val = PICO_ERROR_TIMEOUT;
 
     TEST_ASSERT_TRUE(ts_take_gpio_alert());
     ts_process_alert();
 
-    TEST_ASSERT_EQUAL_UINT(5, i2c_read_blocking_fake.call_count);
+    TEST_ASSERT_EQUAL_UINT(5, i2c_read_timeout_us_fake.call_count);
     TEST_ASSERT_EQUAL_UINT32(0, over_calls);
     TEST_ASSERT_EQUAL_UINT32(0, below_calls);
 }

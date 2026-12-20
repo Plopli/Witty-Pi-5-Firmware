@@ -67,6 +67,27 @@ FAKE_VOID_FUNC(conf_sync);
 
 FAKE_VALUE_FUNC(bool, rtc_set_timestamp, int64_t);
 FAKE_VOID_FUNC(rtc_sync_powman_timer);
+FAKE_VOID_FUNC(rtc_schedule_powman_sync);
+FAKE_VALUE_FUNC(int, i2c_write_timeout_us, i2c_inst_t *, uint8_t, const uint8_t *, size_t, bool, uint);
+FAKE_VALUE_FUNC(int, i2c_read_timeout_us, i2c_inst_t *, uint8_t, uint8_t *, size_t, bool, uint);
+
+static int default_i2c_write_ok(i2c_inst_t *i2c, uint8_t addr, const uint8_t *src, size_t len, bool nostop, uint timeout_us) {
+    (void)i2c; (void)addr; (void)src; (void)nostop;
+    TEST_ASSERT_EQUAL_UINT(I2C_MASTER_TIMEOUT_US, timeout_us);
+    return (int)len;
+}
+
+static uint8_t fake_i2c0_rx_bytes[4];
+static int default_i2c_read_ok(i2c_inst_t *i2c, uint8_t addr, uint8_t *dst, size_t len, bool nostop, uint timeout_us) {
+    (void)i2c; (void)addr; (void)nostop;
+    TEST_ASSERT_EQUAL_UINT(I2C_MASTER_TIMEOUT_US, timeout_us);
+    if (dst && len > 0) {
+        for (size_t i = 0; i < len; i++) {
+            dst[i] = (i < sizeof(fake_i2c0_rx_bytes)) ? fake_i2c0_rx_bytes[i] : 0;
+        }
+    }
+    return (int)len;
+}
 
 FAKE_VALUE_FUNC(uint8_t, get_power_mode);
 FAKE_VALUE_FUNC(uint8_t, get_action_reason);
@@ -161,6 +182,9 @@ void setUp(void) {
     RESET_FAKE(conf_sync);
     RESET_FAKE(rtc_set_timestamp);
     RESET_FAKE(rtc_sync_powman_timer);
+    RESET_FAKE(rtc_schedule_powman_sync);
+    RESET_FAKE(i2c_write_timeout_us);
+    RESET_FAKE(i2c_read_timeout_us);
     RESET_FAKE(get_power_mode);
     RESET_FAKE(get_action_reason);
     RESET_FAKE(reset_heatbeat_checking_timer);
@@ -181,6 +205,9 @@ void setUp(void) {
     FFF_RESET_HISTORY();
 
     request_shutdown_fake.return_val = true;
+    i2c_write_timeout_us_fake.custom_fake = default_i2c_write_ok;
+    i2c_read_timeout_us_fake.custom_fake = default_i2c_read_ok;
+    memset(fake_i2c0_rx_bytes, 0, sizeof(fake_i2c0_rx_bytes));
     wp5_i2c_slave_init_fake.custom_fake = capture_wp5_i2c_slave_init;
     i2c_devices_init();
     TEST_ASSERT_NOT_NULL(captured_slave_handler);
@@ -582,6 +609,41 @@ static void test_upload_frame_active_clears_on_buffer_overflow(void) {
     TEST_ASSERT_FALSE(i2c_is_upload_active());
 }
 
+static void test_rx8025_time_writes_schedule_coalesced_sync_not_sync_in_isr(void) {
+    for (uint8_t reg = I2C_VREG_RX8025_SEC; reg <= I2C_VREG_RX8025_YEAR; reg++) {
+        simulate_i2c_write_reg(reg, 0x01);
+    }
+
+    TEST_ASSERT_EQUAL_UINT(0, rtc_sync_powman_timer_fake.call_count);
+    TEST_ASSERT_EQUAL_UINT(7, rtc_schedule_powman_sync_fake.call_count);
+}
+
+static void test_i2c0_timeout_preserves_cached_tmp112_and_aborts_rmw(void) {
+    /* Seed cached TEMP MSB/LSB with a valid read */
+    fake_i2c0_rx_bytes[0] = 0x19;
+    fake_i2c0_rx_bytes[1] = 0x80;
+    TEST_ASSERT_EQUAL_HEX8(0x19, get_virtual_register(I2C_VREG_TMP112_TEMP_MSB));
+    TEST_ASSERT_EQUAL_HEX8(0x80, get_virtual_register(I2C_VREG_TMP112_TEMP_LSB));
+
+    /* Timeout on read must return 0x00 and NOT overwrite cached LSB */
+    i2c_read_timeout_us_fake.custom_fake = NULL;
+    i2c_read_timeout_us_fake.return_val = PICO_ERROR_TIMEOUT;
+    TEST_ASSERT_EQUAL_HEX8(0x00, get_virtual_register(I2C_VREG_TMP112_TEMP_MSB));
+    TEST_ASSERT_EQUAL_HEX8(0x80, get_virtual_register(I2C_VREG_TMP112_TEMP_LSB));
+
+    /* Timeout on read during TMP112 RMW write must abort without issuing write */
+    RESET_FAKE(i2c_write_timeout_us);
+    i2c_write_timeout_us_fake.custom_fake = default_i2c_write_ok;
+    TEST_ASSERT_EQUAL_INT8(PICO_ERROR_TIMEOUT, set_virtual_register(I2C_VREG_TMP112_TLOW_MSB, 0x20));
+    TEST_ASSERT_EQUAL_UINT(1, i2c_write_timeout_us_fake.call_count); /* reg select only; no 3-byte write */
+
+    /* Timeout on write must propagate PICO_ERROR_TIMEOUT */
+    i2c_write_timeout_us_fake.custom_fake = NULL;
+    i2c_write_timeout_us_fake.return_val = PICO_ERROR_TIMEOUT;
+    TEST_ASSERT_EQUAL_INT(PICO_ERROR_TIMEOUT, i2c_write_to_slave(RX8025_ADDRESS, 0x00, fake_i2c0_rx_bytes, 1));
+    TEST_ASSERT_EQUAL_INT(PICO_ERROR_TIMEOUT, i2c_read_from_slave(RX8025_ADDRESS, 0x00, fake_i2c0_rx_bytes, 1));
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_i2c_slave_request_in_isr_uses_busy_wait_not_sleep);
@@ -608,5 +670,7 @@ int main(void) {
     RUN_TEST(test_upload_frame_active_tracks_begin_end_and_dir_change);
     RUN_TEST(test_upload_frame_active_refreshes_and_expires_after_timeout);
     RUN_TEST(test_upload_frame_active_clears_on_buffer_overflow);
+    RUN_TEST(test_rx8025_time_writes_schedule_coalesced_sync_not_sync_in_isr);
+    RUN_TEST(test_i2c0_timeout_preserves_cached_tmp112_and_aborts_rmw);
     return UNITY_END();
 }

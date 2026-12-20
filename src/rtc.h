@@ -77,6 +77,26 @@ void rtc_init(gpio_event_callback_t callback);
  */
 void rtc_sync_powman_timer(void);
 
+/**
+ * Schedule a coalesced POWMAN timer sync outside interrupt context.
+ */
+void rtc_schedule_powman_sync(void);
+
+/**
+ * True while a deferred POWMAN timer sync is pending.
+ */
+bool rtc_has_pending_powman_sync(void);
+
+/**
+ * Process a deferred POWMAN timer sync when its coalescing delay expires.
+ */
+void rtc_process_pending_powman_sync(void);
+
+/**
+ * Immediately run any pending deferred POWMAN timer sync.
+ */
+void rtc_flush_pending_powman_sync(void);
+
 
 /**
  * Get RTC time

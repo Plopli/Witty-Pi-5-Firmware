@@ -1156,7 +1156,7 @@ static void i2c_slave_handler(i2c_inst_t *i2c, i2c_slave_event_t event) {
                 if (ret > 0 &&
                     i2c_index >= I2C_VREG_RX8025_SEC &&
                     i2c_index <= I2C_VREG_RX8025_YEAR) {
-                    rtc_sync_powman_timer(); // Synchronize if RTC time changed
+                    rtc_schedule_powman_sync(); // Coalesce POWMAN sync out of I2C1 ISR
                 }
             }
 			i2c_cached_index = i2c_index;
@@ -1295,9 +1295,11 @@ int i2c_read_from_slave(uint8_t addr, uint8_t reg, uint8_t *dst, uint32_t len) {
 
     uint32_t irq_state = save_and_disable_interrupts();
 
-    int ret = i2c_write_blocking(i2c0, addr, &reg, 1, true);  // no STOP, repeated-start follows
-    if (ret >= 0) {
-        ret = i2c_read_blocking(i2c0, addr, dst, len, false);
+    int ret = i2c_write_timeout_us(i2c0, addr, &reg, 1, true, I2C_MASTER_TIMEOUT_US);  // no STOP, repeated-start follows
+    if (ret == 1) {
+        ret = i2c_read_timeout_us(i2c0, addr, dst, len, false, I2C_MASTER_TIMEOUT_US);
+    } else if (ret >= 0) {
+        ret = PICO_ERROR_GENERIC;
     }
 
     restore_interrupts(irq_state);
@@ -1325,11 +1327,14 @@ int i2c_write_to_slave(uint8_t addr, uint8_t reg, const uint8_t *src, uint32_t l
     memcpy(&buf[1], src, len);
 
     uint32_t irq_state = save_and_disable_interrupts();
-    int ret = i2c_write_blocking(i2c0, addr, buf, len + 1, false);
+    int ret = i2c_write_timeout_us(i2c0, addr, buf, len + 1, false, I2C_MASTER_TIMEOUT_US);
     restore_interrupts(irq_state);
 
     if (ret == (int)(len + 1)) {
-        return len;
+        return (int)len;
+    }
+    if (ret >= 0) {
+        return PICO_ERROR_GENERIC;
     }
     return ret;
 }
@@ -1344,37 +1349,47 @@ int i2c_write_to_slave(uint8_t addr, uint8_t reg, const uint8_t *src, uint32_t l
 uint8_t get_virtual_register(uint8_t index) {
     if (index >= I2C_VREG_RX8025_SEC && index <= I2C_VREG_RX8025_CONTROL_REGISTER) { // RX8025
         uint8_t data = 0x00;
-        i2c_read_from_slave(RX8025_ADDRESS, index - I2C_VREG_RX8025_SEC, &data, 1);
-		return data;
+        if (i2c_read_from_slave(RX8025_ADDRESS, index - I2C_VREG_RX8025_SEC, &data, 1) == 1) {
+            return data;
+        }
+        return 0x00;
 	} else if(index >= I2C_VREG_TMP112_TEMP_MSB && index <= I2C_VREG_TMP112_THIGH_LSB) { // TMP112
 		uint8_t data[2] = {0};
 		switch (index) {
 			case I2C_VREG_TMP112_TEMP_MSB:
-				i2c_read_from_slave(TMP112_ADDRESS, TMP112_REG_TEMP, data, 2);
-				temp_msb = data[0];
-				temp_lsb = data[1];
-				return temp_msb;
+				if (i2c_read_from_slave(TMP112_ADDRESS, TMP112_REG_TEMP, data, 2) == 2) {
+					temp_msb = data[0];
+					temp_lsb = data[1];
+					return temp_msb;
+				}
+				return 0x00;
 			case I2C_VREG_TMP112_TEMP_LSB:
 				return temp_lsb;
 			case I2C_VREG_TMP112_CONF_MSB:
-				i2c_read_from_slave(TMP112_ADDRESS, TMP112_REG_CONF, data, 2);
-				conf_msb = data[0];
-				conf_lsb = data[1];
-				return conf_msb;
+				if (i2c_read_from_slave(TMP112_ADDRESS, TMP112_REG_CONF, data, 2) == 2) {
+					conf_msb = data[0];
+					conf_lsb = data[1];
+					return conf_msb;
+				}
+				return 0x00;
 			case I2C_VREG_TMP112_CONF_LSB:
 				return conf_lsb;
 			case I2C_VREG_TMP112_TLOW_MSB:
-				i2c_read_from_slave(TMP112_ADDRESS, TMP112_REG_TLOW, data, 2);
-				tlow_msb = data[0];
-				tlow_lsb = data[1];
-				return tlow_msb;
+				if (i2c_read_from_slave(TMP112_ADDRESS, TMP112_REG_TLOW, data, 2) == 2) {
+					tlow_msb = data[0];
+					tlow_lsb = data[1];
+					return tlow_msb;
+				}
+				return 0x00;
 			case I2C_VREG_TMP112_TLOW_LSB:
 				return tlow_lsb;
 			case I2C_VREG_TMP112_THIGH_MSB:
-				i2c_read_from_slave(TMP112_ADDRESS, TMP112_REG_THIGH, data, 2);
-				thigh_msb = data[0];
-				thigh_lsb = data[1];
-				return thigh_msb;
+				if (i2c_read_from_slave(TMP112_ADDRESS, TMP112_REG_THIGH, data, 2) == 2) {
+					thigh_msb = data[0];
+					thigh_lsb = data[1];
+					return thigh_msb;
+				}
+				return 0x00;
 			case I2C_VREG_TMP112_THIGH_LSB:
 				return thigh_lsb;
 		}
@@ -1434,18 +1449,20 @@ int8_t set_virtual_register(uint8_t index, uint8_t value) {
         uint8_t data[2] = {0};
 
         int ret = i2c_read_from_slave(TMP112_ADDRESS, reg, data, 2);
-        if (ret < 0) {
-            return ret;
+        if (ret != 2) {
+            return (int8_t)(ret < 0 ? ret : PICO_ERROR_GENERIC);
         }
 
         data[is_lsb ? 1 : 0] = value;
 
         ret = i2c_write_to_slave(TMP112_ADDRESS, reg, data, 2);
-        if (ret >= 0) {
+        if (ret == 2) {
             cache_tmp112_register(reg, data[0], data[1]);
+        } else if (ret >= 0) {
+            return (int8_t)PICO_ERROR_GENERIC;
         }
 
-        return ret;
+        return (int8_t)ret;
     }
 
     return 0;

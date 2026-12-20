@@ -239,8 +239,8 @@ bool hibernate_can_enter(void) {
         hibernate_block_flags |= HIBERNATE_BLOCK_FATFS_DOWN;
     }
 
-    // Never sleep with an unapplied RTC alarm configuration.
-    if (rtc_has_pending_alarm_conf()) {
+    // Never sleep with an unapplied RTC alarm configuration or pending POWMAN sync.
+    if (rtc_has_pending_alarm_conf() || rtc_has_pending_powman_sync()) {
         hibernate_block_flags |= HIBERNATE_BLOCK_RTC_PENDING;
     }
 
@@ -330,6 +330,7 @@ int hibernate_enter(void) {
         debug_log("Cannot hibernate: RTC alarm configuration is not applied.\n");
         return PICO_ERROR_IO;
     }
+    rtc_flush_pending_powman_sync();
     if (!hibernate_can_enter()) {
         return PICO_ERROR_INVALID_STATE;
     }

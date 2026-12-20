@@ -333,6 +333,7 @@ int main() {
          * before the DST timer wake can return directly to hibernation. */
         sleep_ms(120);
         rtc_process_pending_alarm_conf();
+        rtc_process_pending_powman_sync();
     }
 
     if (dst_timer_wakeup && !dst_action_dispatched &&
@@ -391,6 +392,7 @@ int main() {
         }
         action_scheduler_process_task();      // Process deferred alarm, temp retry, and voltage polling tasks
         rtc_process_pending_alarm_conf();  // Process deferred alarm configurations
+        rtc_process_pending_powman_sync(); // Process coalesced POWMAN syncs outside I2C1 ISR
         if (rtc_take_gpio_alarm()) {
             bool changed = dst_process_due_transition();
             if (dst_configured_alarm_ready(false)) {
@@ -424,6 +426,7 @@ int main() {
         if (current_rpi_state == STATE_OFF) {
             // Let the deferred writer retry before another forced sleep attempt.
             if (!rtc_has_pending_alarm_conf() &&
+                !rtc_has_pending_powman_sync() &&
                 !action_scheduler_has_pending_startup() &&
                 (hibernate_is_forced_entry_requested() || hibernate_can_enter())) {
     		    debug_log("Entering hibernation...\n");

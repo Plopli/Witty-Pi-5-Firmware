@@ -1,6 +1,8 @@
 #include <stdint.h>
 #include <hardware/gpio.h>
 #include <hardware/powman.h>
+#include <hardware/sync.h>
+#include <hardware/timer.h>
 #include <pico/time.h>
 #include <string.h>
 
@@ -17,6 +19,7 @@
 #define SYNC_TIME_INTERVAL_US      30000000
 
 #define RTC_ALARM_CONF_APPLY_DELAY_MS   100u
+#define RTC_POWMAN_SYNC_DELAY_MS        100u
 
 #define RX8025_SECONDS             0x00
 #define RX8025_MINUTES             0x01
@@ -87,6 +90,9 @@ static bool alarm1_conf_changed_pending = false;
 static bool alarm2_conf_changed_pending = false;
 static absolute_time_t alarm_conf_apply_after;
 static bool alarm_conf_apply_scheduled = false;
+
+static volatile bool powman_sync_pending = false;
+static volatile uint64_t powman_sync_apply_after_us = 0;
 
 static bool rtc_set_alarm_interrupt_enabled(bool enabled);
 static bool rtc_clear_alarm_flag_checked(void);
@@ -386,6 +392,9 @@ void rtc_init(gpio_event_callback_t callback) {
     if (!rtc_set_alarm_interrupt_enabled(alarm_type != ALARM_TYPE_NONE)) {
         debug_log("Failed to configure RTC alarm interrupt.\n");
     }
+
+    powman_sync_pending = false;
+    powman_sync_apply_after_us = 0;
 
     rtc_sync_powman_timer();
 
@@ -832,6 +841,54 @@ bool rtc_flush_pending_alarm_conf(void) {
 void rtc_process_pending_alarm_conf(void) {
     if (alarm_conf_apply_scheduled && time_reached(alarm_conf_apply_after)) {
         (void)rtc_flush_pending_alarm_conf();
+    }
+}
+
+void rtc_schedule_powman_sync(void) {
+    uint32_t irq_state = save_and_disable_interrupts();
+    powman_sync_pending = true;
+    powman_sync_apply_after_us = time_us_64() + (uint64_t)RTC_POWMAN_SYNC_DELAY_MS * 1000ULL;
+    restore_interrupts(irq_state);
+}
+
+bool rtc_has_pending_powman_sync(void) {
+    uint32_t irq_state = save_and_disable_interrupts();
+    bool pending = powman_sync_pending;
+    restore_interrupts(irq_state);
+    return pending;
+}
+
+void rtc_process_pending_powman_sync(void) {
+    uint32_t irq_state = save_and_disable_interrupts();
+    bool pending = powman_sync_pending;
+    uint64_t deadline = powman_sync_apply_after_us;
+    restore_interrupts(irq_state);
+
+    if (!pending || time_us_64() < deadline) {
+        return;
+    }
+
+    bool should_sync = false;
+    irq_state = save_and_disable_interrupts();
+    if (powman_sync_pending && powman_sync_apply_after_us == deadline) {
+        powman_sync_pending = false;
+        should_sync = true;
+    }
+    restore_interrupts(irq_state);
+
+    if (should_sync) {
+        rtc_sync_powman_timer();
+    }
+}
+
+void rtc_flush_pending_powman_sync(void) {
+    uint32_t irq_state = save_and_disable_interrupts();
+    bool should_sync = powman_sync_pending;
+    powman_sync_pending = false;
+    restore_interrupts(irq_state);
+
+    if (should_sync) {
+        rtc_sync_powman_timer();
     }
 }
 

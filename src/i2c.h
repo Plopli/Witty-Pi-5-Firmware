@@ -8,6 +8,8 @@
 #define RX8025_ADDRESS				0x32
 #define TMP112_ADDRESS				0x48
 
+#define I2C_MASTER_TIMEOUT_US       10000u  // 10 ms per internal I2C0 transfer
+
 
 /*
  * read-only registers
