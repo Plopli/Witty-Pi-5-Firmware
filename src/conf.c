@@ -733,7 +733,9 @@ void conf_sync(void) {
  */
 void process_conf_task(void) {
     if (dirty) {
-        if (to_us_since_boot(get_absolute_time()) >= SUPPRESS_CONF_FILE_SAVING_US && !is_usb_msc_device_mounted()) {
+        if (to_us_since_boot(get_absolute_time()) >= SUPPRESS_CONF_FILE_SAVING_US &&
+            !is_usb_msc_device_mounted() &&
+            !i2c_is_upload_active()) {
             if (i2c_external_slave_is_quiet(CONF_SAVE_I2C_QUIET_MS)) {
                 conf_sync();
             }

@@ -31,6 +31,7 @@ FAKE_VALUE_FUNC(FRESULT, f_stat, const char *, FILINFO *);
 
 FAKE_VALUE_FUNC(bool, is_usb_msc_device_mounted);
 FAKE_VALUE_FUNC(bool, i2c_external_slave_is_quiet, uint32_t);
+FAKE_VALUE_FUNC(bool, i2c_is_upload_active);
 FAKE_VALUE_FUNC(bool, i2c_external_slave_pause);
 FAKE_VOID_FUNC(i2c_external_slave_resume);
 
@@ -112,6 +113,7 @@ void setUp(void) {
     RESET_FAKE(f_stat);
     RESET_FAKE(is_usb_msc_device_mounted);
     RESET_FAKE(i2c_external_slave_is_quiet);
+    RESET_FAKE(i2c_is_upload_active);
     RESET_FAKE(i2c_external_slave_pause);
     RESET_FAKE(i2c_external_slave_resume);
     FFF_RESET_HISTORY();
@@ -122,6 +124,7 @@ void setUp(void) {
     f_stat_fake.custom_fake = fake_f_stat_cb;
     f_close_fake.return_val = FR_OK;
     f_sync_fake.return_val = FR_OK;
+    i2c_is_upload_active_fake.return_val = false;
     memset(&config, 0, sizeof(config));
 }
 
@@ -295,6 +298,25 @@ static void test_conf_parse_rejects_empty_non_digit_and_overflow_values(void) {
     TEST_ASSERT_EQUAL_UINT8(255, obj.items[1].value);
 }
 
+static void test_process_conf_task_defers_flush_while_upload_active(void) {
+    mock_pico_set_time_us(6000000ULL);
+    is_usb_msc_device_mounted_fake.return_val = false;
+    i2c_external_slave_is_quiet_fake.return_val = true;
+    i2c_is_upload_active_fake.return_val = true;
+
+    conf_init();
+    conf_set(CONF_BLINK_LED, 123);
+    RESET_FAKE(f_open);
+    f_open_fake.return_val = FR_OK;
+
+    process_conf_task();
+    TEST_ASSERT_EQUAL_UINT(0, f_open_fake.call_count);
+
+    i2c_is_upload_active_fake.return_val = false;
+    process_conf_task();
+    TEST_ASSERT_TRUE(f_open_fake.call_count > 0);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_conf_serialize_exact_boundary_sweep_has_no_overflow);
@@ -305,5 +327,6 @@ int main(void) {
     RUN_TEST(test_conf_reset_preserves_callbacks_and_notifies_changed_items);
     RUN_TEST(test_conf_remove_shifts_callbacks_with_items);
     RUN_TEST(test_conf_parse_rejects_empty_non_digit_and_overflow_values);
+    RUN_TEST(test_process_conf_task_defers_flush_while_upload_active);
     return UNITY_END();
 }

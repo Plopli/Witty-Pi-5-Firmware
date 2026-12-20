@@ -532,6 +532,56 @@ static void test_i2c_admin_print_product_info_includes_plopli_suffix(void) {
     TEST_ASSERT_EQUAL_UINT8(8, simulate_i2c_read_reg(I2C_FW_VERSION_MINOR));
 }
 
+static void test_upload_frame_active_tracks_begin_end_and_dir_change(void) {
+    TEST_ASSERT_FALSE(i2c_is_upload_active());
+
+    simulate_i2c_write_reg(I2C_ADMIN_UPLOAD, PACKET_BEGIN);
+    TEST_ASSERT_TRUE(i2c_is_upload_active());
+
+    simulate_i2c_write_reg(I2C_ADMIN_UPLOAD, 'a');
+    TEST_ASSERT_TRUE(i2c_is_upload_active());
+
+    simulate_i2c_write_reg(I2C_ADMIN_UPLOAD, PACKET_END);
+    TEST_ASSERT_FALSE(i2c_is_upload_active());
+
+    /* Changing I2C_ADMIN_DIR aborts an open upload frame */
+    simulate_i2c_write_reg(I2C_ADMIN_UPLOAD, PACKET_BEGIN);
+    TEST_ASSERT_TRUE(i2c_is_upload_active());
+
+    simulate_i2c_write_reg(I2C_ADMIN_DIR, DIRECTORY_SCHEDULE);
+    TEST_ASSERT_FALSE(i2c_is_upload_active());
+}
+
+static void test_upload_frame_active_refreshes_and_expires_after_timeout(void) {
+    mock_pico_set_time_us(1000000ULL);
+    simulate_i2c_write_reg(I2C_ADMIN_UPLOAD, PACKET_BEGIN);
+    TEST_ASSERT_TRUE(i2c_is_upload_active());
+
+    /* Advancing 4s and receiving a byte refreshes the 5s window */
+    mock_pico_advance_time_us(4000000ULL);
+    TEST_ASSERT_TRUE(i2c_is_upload_active());
+    simulate_i2c_write_reg(I2C_ADMIN_UPLOAD, 'x');
+
+    mock_pico_advance_time_us(4000000ULL);
+    TEST_ASSERT_TRUE(i2c_is_upload_active());
+
+    /* Advancing another 1s reaches 5s since last byte -> expires */
+    mock_pico_advance_time_us(1000000ULL);
+    TEST_ASSERT_FALSE(i2c_is_upload_active());
+}
+
+static void test_upload_frame_active_clears_on_buffer_overflow(void) {
+    simulate_i2c_write_reg(I2C_ADMIN_UPLOAD, PACKET_BEGIN);
+    TEST_ASSERT_TRUE(i2c_is_upload_active());
+
+    for (size_t i = 0; i < 4096; i++) {
+        simulate_i2c_write_reg(I2C_ADMIN_UPLOAD, 'Z');
+    }
+
+    TEST_ASSERT_TRUE(i2c_is_upload_buffer_overflowed());
+    TEST_ASSERT_FALSE(i2c_is_upload_active());
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_i2c_slave_request_in_isr_uses_busy_wait_not_sleep);
@@ -555,5 +605,8 @@ int main(void) {
     RUN_TEST(test_i2c_quiet_timing_is_monotonic_across_powman_dst_rollback);
     RUN_TEST(test_heartbeat_throttle_is_monotonic_across_powman_dst_rollback);
     RUN_TEST(test_i2c_admin_print_product_info_includes_plopli_suffix);
+    RUN_TEST(test_upload_frame_active_tracks_begin_end_and_dir_change);
+    RUN_TEST(test_upload_frame_active_refreshes_and_expires_after_timeout);
+    RUN_TEST(test_upload_frame_active_clears_on_buffer_overflow);
     return UNITY_END();
 }

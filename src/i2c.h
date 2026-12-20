@@ -201,6 +201,8 @@
 #define PACKET_BEGIN            '<'
 #define PACKET_DELIMITER        '|'
 #define PACKET_END              '>'
+
+#define I2C_UPLOAD_ACTIVE_TIMEOUT_US 5000000ULL
  
 
 /**
@@ -340,5 +342,8 @@ bool i2c_external_slave_is_quiet(uint32_t quiet_ms);
 
 /** Check whether the download buffer still has unread data. */
 bool i2c_download_stream_has_pending_data(void);
+
+/** Check whether an I2C_ADMIN_UPLOAD (0x43) frame is actively open (with stale-frame expiry). */
+bool i2c_is_upload_active(void);
 
 #endif

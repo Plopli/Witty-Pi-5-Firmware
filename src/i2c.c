@@ -109,6 +109,8 @@ uint8_t upload_buffer[UPLOAD_BUFFER_SIZE];
 int upload_buffer_index = 0;
 static bool upload_buffer_overflow = false;
 static size_t upload_buffer_len = 0;
+static volatile bool upload_frame_active = false;
+static volatile uint64_t upload_last_byte_us = 0;
 
 typedef struct {  // Pending command snapshot
     uint8_t dir;
@@ -1107,6 +1109,7 @@ static void i2c_slave_handler(i2c_inst_t *i2c, i2c_slave_event_t event) {
     					    upload_buffer_index = 0;
                             upload_buffer_len = 0;
                             upload_buffer_overflow = false;
+                            upload_frame_active = false;
                             file_admin_clear_download_state();  // Clear chunked download session
                             debug_log("Set directory to: %s\n", i2c_get_dir_path(data));
                         }
@@ -1120,10 +1123,15 @@ static void i2c_slave_handler(i2c_inst_t *i2c, i2c_slave_event_t event) {
                             upload_buffer_index = 0;
                             upload_buffer_len = 0;
                             upload_buffer_overflow = false;
+                            upload_frame_active = true;
+                            upload_last_byte_us = time_us_64();
                         }
                         // Hard boundary protection
                         if (!upload_buffer_overflow) {
                             if (upload_buffer_index < UPLOAD_BUFFER_SIZE) {
+                                if (upload_frame_active) {
+                                    upload_last_byte_us = time_us_64();
+                                }
                                 upload_buffer[upload_buffer_index++] = data;
                                 upload_buffer_len = (size_t)upload_buffer_index;
                                 if (data == PACKET_END) {
@@ -1133,9 +1141,11 @@ static void i2c_slave_handler(i2c_inst_t *i2c, i2c_slave_event_t event) {
                                         added_terminator = true;
                                     }
                                     upload_buffer_len = (size_t)(added_terminator ? upload_buffer_index - 1 : upload_buffer_index);
+                                    upload_frame_active = false;
                                 }
                             } else {
                                 upload_buffer_overflow = true;
+                                upload_frame_active = false;
                             }
                         }
                         break;
@@ -1229,6 +1239,8 @@ void i2c_devices_init(void) {
     heartbeat_seen = false;
     last_external_i2c_active_time = 0;
     external_i2c_seen_activity = false;
+    upload_frame_active = false;
+    upload_last_byte_us = 0;
 
     // Initialize I2C master device
     gpio_init(I2C_MASTER_SDA_PIN);
@@ -1602,4 +1614,32 @@ bool i2c_download_stream_has_pending_data(void) {
 
     restore_interrupts(irq_state);
     return pending;
+}
+
+
+/**
+ * Check whether an I2C_ADMIN_UPLOAD (0x43) frame is actively open.
+ * Stale frames automatically expire after I2C_UPLOAD_ACTIVE_TIMEOUT_US.
+ */
+bool i2c_is_upload_active(void) {
+    uint32_t irq_state = save_and_disable_interrupts();
+    bool active = upload_frame_active;
+    uint64_t last_us = upload_last_byte_us;
+    restore_interrupts(irq_state);
+
+    if (!active) {
+        return false;
+    }
+
+    uint64_t now_us = time_us_64();
+    if (now_us >= last_us && (now_us - last_us) >= I2C_UPLOAD_ACTIVE_TIMEOUT_US) {
+        irq_state = save_and_disable_interrupts();
+        if (upload_frame_active && upload_last_byte_us == last_us) {
+            upload_frame_active = false;
+        }
+        active = upload_frame_active;
+        restore_interrupts(irq_state);
+    }
+
+    return active;
 }

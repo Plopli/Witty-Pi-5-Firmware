@@ -31,6 +31,7 @@ FAKE_VALUE_FUNC(bool, i2c_external_slave_pause);
 FAKE_VOID_FUNC(i2c_external_slave_resume);
 FAKE_VALUE_FUNC(bool, i2c_external_slave_is_quiet, uint32_t);
 FAKE_VALUE_FUNC(bool, i2c_download_stream_has_pending_data);
+FAKE_VALUE_FUNC(bool, i2c_is_upload_active);
 FAKE_VALUE_FUNC(bool, file_admin_download_is_active);
 FAKE_VALUE_FUNC(bool, is_usb_msc_device_mounted);
 
@@ -89,6 +90,7 @@ void setUp(void) {
     RESET_FAKE(i2c_external_slave_resume);
     RESET_FAKE(i2c_external_slave_is_quiet);
     RESET_FAKE(i2c_download_stream_has_pending_data);
+    RESET_FAKE(i2c_is_upload_active);
     RESET_FAKE(file_admin_download_is_active);
     RESET_FAKE(is_usb_msc_device_mounted);
     RESET_FAKE(f_open);
@@ -102,6 +104,7 @@ void setUp(void) {
     f_open_fake.return_val = FR_OK;
     f_sync_fake.return_val = FR_OK;
     f_close_fake.return_val = FR_OK;
+    i2c_is_upload_active_fake.return_val = false;
 
     mock_pico_set_time_us(6000000);
     drain_ring_buffer();
@@ -222,6 +225,27 @@ static void test_ring_buffer_wrap_around_preserves_data_without_oob_read(void) {
     TEST_ASSERT_EQUAL_MEMORY(pattern, captured_file_log, sizeof(pattern));
 }
 
+static void test_process_log_task_defers_flush_while_upload_active(void) {
+    conf_get_fake.return_val = 1;
+    i2c_external_slave_is_quiet_fake.return_val = true;
+    is_usb_msc_device_mounted_fake.return_val = false;
+    i2c_download_stream_has_pending_data_fake.return_val = false;
+    file_admin_download_is_active_fake.return_val = false;
+    i2c_is_upload_active_fake.return_val = true;
+
+    TEST_ASSERT_TRUE(log_write("deferred\n", 9));
+    RESET_FAKE(f_open);
+    f_open_fake.return_val = FR_OK;
+
+    process_log_task();
+    TEST_ASSERT_EQUAL_UINT(0, f_open_fake.call_count);
+
+    i2c_is_upload_active_fake.return_val = false;
+    process_log_task();
+    TEST_ASSERT_EQUAL_UINT(1, f_open_fake.call_count);
+    TEST_ASSERT_EQUAL_STRING("deferred\n", captured_file_log);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_debug_log_unsynced_pre_2000_timestamp_clamps_safely);
@@ -231,5 +255,6 @@ int main(void) {
     RUN_TEST(test_log_write_uses_irq_lock_and_restores);
     RUN_TEST(test_log_write_rejects_full_and_oversized_without_wraparound);
     RUN_TEST(test_ring_buffer_wrap_around_preserves_data_without_oob_read);
+    RUN_TEST(test_process_log_task_defers_flush_while_upload_active);
     return UNITY_END();
 }
