@@ -121,9 +121,29 @@ static void test_time_based_long_press_and_release(void) {
     TEST_ASSERT_EQUAL_UINT32(1, up_count);
 }
 
+static void test_bootsel_poll_gated_during_active_i2c_transfer(void) {
+    uint32_t before = mock_pico_get_irq_disable_count();
+
+    set_bootsel_pressed(true);
+    mock_pico_advance_time_us(BOOTSEL_POLL_INTERVAL_US + 1000u);
+
+    /* While an I2C upload/download is active, polling must not disable IRQs or fire callbacks */
+    check_bootsel_button_gated(true, on_bootsel_up, on_bootsel_down, on_bootsel_long_press);
+    TEST_ASSERT_EQUAL_UINT32(before, mock_pico_get_irq_disable_count());
+    TEST_ASSERT_EQUAL_UINT32(0, down_count);
+    TEST_ASSERT_EQUAL_UINT32(0, up_count);
+    TEST_ASSERT_EQUAL_UINT32(0, long_press_count);
+
+    /* Once the transfer ends, polling resumes immediately */
+    check_bootsel_button_gated(false, on_bootsel_up, on_bootsel_down, on_bootsel_long_press);
+    TEST_ASSERT_EQUAL_UINT32(before + 1, mock_pico_get_irq_disable_count());
+    TEST_ASSERT_EQUAL_UINT32(1, down_count);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_first_poll_released_and_throttling_prevents_excess_irq_masking);
     RUN_TEST(test_time_based_long_press_and_release);
+    RUN_TEST(test_bootsel_poll_gated_during_active_i2c_transfer);
     return UNITY_END();
 }

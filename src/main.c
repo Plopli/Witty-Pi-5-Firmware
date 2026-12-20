@@ -29,6 +29,7 @@
 #include "usb_msc_device.h"
 #include "dst.h"
 #include "action_scheduler.h"
+#include "file_admin.h"
 
 
 #define FACTORY_RESET_TIMEOUT_US	5000000
@@ -428,7 +429,8 @@ int main() {
         process_log_task();
         process_conf_task();
 		if (!factory_reset_pending && conf_get(CONF_BOOTSEL_FTY_RST)) {
-			check_bootsel_button(NULL, NULL, bootsel_long_pressed_callback);
+			bool i2c_transfer_active = i2c_is_upload_active() || file_admin_download_is_active();
+			check_bootsel_button_gated(i2c_transfer_active, NULL, NULL, bootsel_long_pressed_callback);
 		}
         if (current_rpi_state == STATE_OFF) {
             // Let the deferred writer retry before another forced sleep attempt.

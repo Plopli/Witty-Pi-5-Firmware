@@ -90,4 +90,15 @@ static void check_bootsel_button(gpio_event_callback_t up, gpio_event_callback_t
 }
 
 
+static inline void check_bootsel_button_gated(bool defer_poll,
+                                              gpio_event_callback_t up,
+                                              gpio_event_callback_t down,
+                                              gpio_event_callback_t long_pressed) {
+    if (defer_poll) {
+        return;
+    }
+    check_bootsel_button(up, down, long_pressed);
+}
+
+
 #endif
