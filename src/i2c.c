@@ -76,6 +76,8 @@ _Static_assert(ADMIN_MAX_FILE_CONTENT + ADMIN_DOWNLOAD_PACKET_OVERHEAD <= DOWNLO
 
 #define DIRECTORY_COUNT         4
 
+#define WP5_EXT_CAPS_CURRENT    (0u)
+
 
 int i2c_index = -1;
 uint8_t i2c_cached_index;
@@ -1149,6 +1151,20 @@ static void i2c_slave_handler(i2c_inst_t *i2c, i2c_slave_event_t event) {
                             }
                         }
                         break;
+                    case I2C_EXT_PARAM:         // Extended protocol parameter (guarded while cmd pending/running)
+                        if (admin_cmd_pending || admin_cmd_running) {
+                            i2c_admin_reg[I2C_EXT_PARAM - I2C_ADMIN_FIRST] = old_value;
+                        }
+                        break;
+                    case I2C_EXT_MAGIC:         // Read-only extended registers and reserved slots
+                    case I2C_EXT_CAPS:
+                    case 75: /* 0x4B */
+                    case 76: /* 0x4C */
+                    case 77: /* 0x4D */
+                    case 78: /* 0x4E */
+                    case 79: /* 0x4F */
+                        i2c_admin_reg[i2c_index - I2C_ADMIN_FIRST] = old_value;
+                        break;
 				}
             } else if (i2c_index >= I2C_VREG_FIRST && i2c_index <= I2C_VREG_LAST) { // Write [Virtual register]
                 int8_t ret = set_virtual_register((uint8_t)i2c_index, data);
@@ -1190,6 +1206,12 @@ static void i2c_slave_handler(i2c_inst_t *i2c, i2c_slave_event_t event) {
 				} else {
 					data = 0x00;
 				}
+            } else if (i2c_index == I2C_EXT_MAGIC) {
+                data = WP5_EXT_MAGIC;
+            } else if (i2c_index == I2C_EXT_CAPS) {
+                data = WP5_EXT_CAPS_CURRENT;
+            } else if (i2c_index >= 75 && i2c_index <= 79) {        // Reserved 0x4B..0x4F
+                data = 0x00;
 		    } else {                                                // Master reads a admin register
 		        data = i2c_admin_reg[i2c_index - I2C_ADMIN_FIRST];
 		    }
@@ -1669,4 +1691,8 @@ bool i2c_is_upload_active(void) {
 
 bool i2c_is_file_transfer_active(void) {
     return i2c_is_upload_active() || file_admin_download_is_active();
+}
+
+uint8_t i2c_get_ext_param(void) {
+    return i2c_admin_reg[I2C_EXT_PARAM - I2C_ADMIN_FIRST];
 }

@@ -703,6 +703,46 @@ static void test_file_transfer_active_combines_upload_and_download(void) {
     TEST_ASSERT_FALSE(i2c_is_file_transfer_active());
 }
 
+static void test_ext_magic_and_caps_are_read_only(void) {
+    TEST_ASSERT_EQUAL_HEX8(WP5_EXT_MAGIC, simulate_i2c_read_reg(I2C_EXT_MAGIC));
+    simulate_i2c_write_reg(I2C_EXT_MAGIC, 0x42);
+    TEST_ASSERT_EQUAL_HEX8(WP5_EXT_MAGIC, simulate_i2c_read_reg(I2C_EXT_MAGIC));
+
+    TEST_ASSERT_EQUAL_HEX8(0x00, simulate_i2c_read_reg(I2C_EXT_CAPS));
+    simulate_i2c_write_reg(I2C_EXT_CAPS, 0xFF);
+    TEST_ASSERT_EQUAL_HEX8(0x00, simulate_i2c_read_reg(I2C_EXT_CAPS));
+
+    for (uint8_t reg = 0x4B; reg <= 0x4F; reg++) {
+        TEST_ASSERT_EQUAL_HEX8(0x00, simulate_i2c_read_reg(reg));
+        simulate_i2c_write_reg(reg, 0xAB);
+        TEST_ASSERT_EQUAL_HEX8(0x00, simulate_i2c_read_reg(reg));
+    }
+}
+
+static void test_ext_param_rw_and_guarded_while_command_pending(void) {
+    TEST_ASSERT_EQUAL_UINT8(0, simulate_i2c_read_reg(I2C_EXT_PARAM));
+    TEST_ASSERT_EQUAL_UINT8(0, i2c_get_ext_param());
+
+    simulate_i2c_write_reg(I2C_EXT_PARAM, 16);
+    TEST_ASSERT_EQUAL_UINT8(16, simulate_i2c_read_reg(I2C_EXT_PARAM));
+    TEST_ASSERT_EQUAL_UINT8(16, i2c_get_ext_param());
+
+    /* Queue an admin command (stays pending until main loop runs) */
+    simulate_i2c_write_reg(I2C_ADMIN_PASSWORD, (uint8_t)(I2C_ADMIN_PWD_CMD_PRINT_PRODUCT_INFO >> 8));
+    simulate_i2c_write_reg(I2C_ADMIN_COMMAND, (uint8_t)(I2C_ADMIN_PWD_CMD_PRINT_PRODUCT_INFO & 0xFF));
+
+    /* Mutation while pending must be ignored */
+    simulate_i2c_write_reg(I2C_EXT_PARAM, 99);
+    TEST_ASSERT_EQUAL_UINT8(16, simulate_i2c_read_reg(I2C_EXT_PARAM));
+    TEST_ASSERT_EQUAL_UINT8(16, i2c_get_ext_param());
+
+    /* Drain command and confirm writes resume */
+    i2c_process_pending_admin_command();
+    simulate_i2c_write_reg(I2C_EXT_PARAM, 32);
+    TEST_ASSERT_EQUAL_UINT8(32, simulate_i2c_read_reg(I2C_EXT_PARAM));
+    TEST_ASSERT_EQUAL_UINT8(32, i2c_get_ext_param());
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_i2c_slave_request_in_isr_uses_busy_wait_not_sleep);
@@ -733,5 +773,7 @@ int main(void) {
     RUN_TEST(test_i2c0_timeout_preserves_cached_tmp112_and_aborts_rmw);
     RUN_TEST(test_upload_coalesced_rx_fifo_writes_self_sync_without_injecting_0x43);
     RUN_TEST(test_file_transfer_active_combines_upload_and_download);
+    RUN_TEST(test_ext_magic_and_caps_are_read_only);
+    RUN_TEST(test_ext_param_rw_and_guarded_while_command_pending);
     return UNITY_END();
 }

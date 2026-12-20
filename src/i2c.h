@@ -114,7 +114,17 @@
  
 #define I2C_ADMIN_SHUTDOWN          71  // [0x47] Register for shutdown request
 
+#define I2C_EXT_MAGIC               72  // [0x48] RO extended protocol magic (0xA5)
+#define I2C_EXT_CAPS                73  // [0x49] RO extended protocol capability bitmask
+#define I2C_EXT_PARAM               74  // [0x4A] RW extended protocol parameter (default 0)
+/* Reserved: 0x4B..0x4F for extended telemetry, burst max, and burst upload */
+
 #define I2C_ADMIN_LAST              79  // ------
+
+#define WP5_EXT_MAGIC               0xA5u
+#define WP5_CAP_LOG_EXT             (1u << 0)  // 0x01: RAM snapshot, log tail, log truncate
+#define WP5_CAP_TRANSFER_EXT        (1u << 1)  // 0x02: chunk resend, burst upload, transfer heartbeat
+#define WP5_CAP_TELEMETRY_EXT       (1u << 2)  // 0x04: status flags, counters, debounce, early cut
 
 
 /*
@@ -350,5 +360,8 @@ bool i2c_is_upload_active(void);
 
 /** Check whether an I2C file upload or download transfer is currently active. */
 bool i2c_is_file_transfer_active(void);
+
+/** Get the extended protocol parameter register value (I2C_EXT_PARAM, 0x4A). */
+uint8_t i2c_get_ext_param(void);
 
 #endif
