@@ -17,6 +17,8 @@
 #define STATE_ON                2
 #define STATE_STOPPING          3
 
+#define WP5_HW_WATCHDOG_TIMEOUT_MS 8000u
+
 
 extern uint8_t current_rpi_state;   // OFF -> STARTING -> ON -> STOPPING -> OFF
 

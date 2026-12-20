@@ -8,6 +8,7 @@
 #include "mock_pico.h"
 
 #include "flash.h"
+#include "hardware/watchdog.h"
 #include "i2c.h"
 #include "led.h"
 #include "log.h"
@@ -24,6 +25,7 @@ static uint32_t program_call_count = 0;
 FAKE_VOID_FUNC(control_led, bool, int);
 FAKE_VALUE_FUNC(bool, i2c_external_slave_pause);
 FAKE_VOID_FUNC(i2c_external_slave_resume);
+FAKE_VOID_FUNC(watchdog_update);
 
 void debug_log(const char *fmt, ...) {
     (void)fmt;
@@ -55,6 +57,7 @@ void setUp(void) {
     RESET_FAKE(control_led);
     RESET_FAKE(i2c_external_slave_pause);
     RESET_FAKE(i2c_external_slave_resume);
+    RESET_FAKE(watchdog_update);
     FFF_RESET_HISTORY();
 }
 
@@ -111,11 +114,29 @@ static void test_flash_fatfs_oob_and_negative_block_rejected_without_erase(void)
     TEST_ASSERT_EQUAL_UINT32(0, erase_call_count);
 }
 
+static void test_flash_fatfs_write_feeds_watchdog_per_sector(void) {
+    uint8_t payload[600];
+    memset(payload, 0x5A, sizeof(payload));
+
+    /* Crosses sector 0 and sector 1 boundary -> 2 sectors written, 2 watchdog feeds */
+    TEST_ASSERT_TRUE(flash_fatfs_write_offset(7, 212, payload, sizeof(payload)));
+    TEST_ASSERT_EQUAL_UINT32(2, erase_call_count);
+    TEST_ASSERT_EQUAL_UINT(2, watchdog_update_fake.call_count);
+
+    /* Three full sectors -> 3 watchdog feeds */
+    RESET_FAKE(watchdog_update);
+    uint8_t big[3 * FLASH_SECTOR_SIZE];
+    memset(big, 0x33, sizeof(big));
+    TEST_ASSERT_TRUE(flash_fatfs_write_offset(0, 0, big, sizeof(big)));
+    TEST_ASSERT_EQUAL_UINT(3, watchdog_update_fake.call_count);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_flash_fatfs_read_offset_reads_exact_bytes);
     RUN_TEST(test_flash_fatfs_write_offset_crosses_sector_boundary_preserving_neighbors);
     RUN_TEST(test_flash_fatfs_write_offset_zero_size_is_noop);
     RUN_TEST(test_flash_fatfs_oob_and_negative_block_rejected_without_erase);
+    RUN_TEST(test_flash_fatfs_write_feeds_watchdog_per_sector);
     return UNITY_END();
 }

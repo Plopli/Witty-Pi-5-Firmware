@@ -6,6 +6,7 @@
 #include <pico/stdio.h>
 #include <hardware/gpio.h>
 #include <hardware/powman.h>
+#include <hardware/watchdog.h>
 #include <tusb.h>
 
 #include "hibernate.h"
@@ -335,6 +336,7 @@ int hibernate_enter(void) {
         return PICO_ERROR_INVALID_STATE;
     }
 
+    watchdog_update();
     hibernate_flush_persistent_tasks();
 
     // Filesystem and configuration tasks may have introduced pending updates.
@@ -371,8 +373,11 @@ int hibernate_enter(void) {
 
     hibernate_release_i2c_bus();
 
+    watchdog_disable();
+
     int rc = powman_set_power_state(off_state);
     if (rc != PICO_OK) {
+        watchdog_enable(WP5_HW_WATCHDOG_TIMEOUT_MS, true);
         hibernating = false;
         powman_hw->scratch[HIBERNATE_SCRATCH_CONTEXT] = 0;
         hibernate_restore_i2c_bus();

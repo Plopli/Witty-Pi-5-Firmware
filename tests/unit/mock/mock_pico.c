@@ -609,3 +609,11 @@ __attribute__((weak)) bool tud_msc_set_sense(uint8_t lun, uint8_t sense_key, uin
     (void)add_sense_qualifier;
     return true;
 }
+
+__attribute__((weak)) void watchdog_enable(uint32_t delay_ms, bool pause_on_debug) {
+    (void)delay_ms;
+    (void)pause_on_debug;
+}
+__attribute__((weak)) void watchdog_update(void) {}
+__attribute__((weak)) void watchdog_disable(void) {}
+__attribute__((weak)) bool watchdog_caused_reboot(void) { return false; }

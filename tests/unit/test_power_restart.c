@@ -9,6 +9,7 @@
 #include "pico/error.h"
 #include "pico/stdio.h"
 #include "hardware/powman.h"
+#include "hardware/watchdog.h"
 #include "tusb.h"
 
 #include "power.h"
@@ -72,6 +73,9 @@ FAKE_VALUE_FUNC(bool, button_has_pending_event);
 FAKE_VALUE_FUNC(bool, ts_has_pending_alert);
 FAKE_VOID_FUNC(stdio_init_all);
 FAKE_VALUE_FUNC(bool, tud_connect);
+FAKE_VOID_FUNC(watchdog_enable, uint32_t, bool);
+FAKE_VOID_FUNC(watchdog_update);
+FAKE_VOID_FUNC(watchdog_disable);
 
 /* Configurable conf_get stub */
 static uint8_t fake_ps_priority;
@@ -138,6 +142,9 @@ void setUp(void) {
     RESET_FAKE(ts_has_pending_alert);
     RESET_FAKE(stdio_init_all);
     RESET_FAKE(tud_connect);
+    RESET_FAKE(watchdog_enable);
+    RESET_FAKE(watchdog_update);
+    RESET_FAKE(watchdog_disable);
     FFF_RESET_HISTORY();
 
     fake_ps_priority = POWER_SOURCE_PRIORITY_VUSB;
@@ -436,6 +443,31 @@ static void test_hibernate_restores_stdio_and_usb_when_set_power_state_fails(voi
     TEST_ASSERT_EQUAL_HEX32(0u, powman_hw->scratch[0]);
     TEST_ASSERT_EQUAL_UINT(1, stdio_init_all_fake.call_count);
     TEST_ASSERT_EQUAL_UINT(1, tud_connect_fake.call_count);
+    TEST_ASSERT_EQUAL_UINT(1, watchdog_disable_fake.call_count);
+    TEST_ASSERT_EQUAL_UINT(1, watchdog_enable_fake.call_count);
+    TEST_ASSERT_EQUAL_UINT32(WP5_HW_WATCHDOG_TIMEOUT_MS, watchdog_enable_fake.arg0_val);
+    TEST_ASSERT_TRUE(watchdog_enable_fake.arg1_val);
+}
+
+static void test_hibernate_disables_watchdog_only_after_validation_and_re_enables_on_failure(void) {
+    mock_pico_set_powman_configure_valid(false);
+    TEST_ASSERT_EQUAL_INT(PICO_ERROR_INVALID_STATE, hibernate_enter());
+    TEST_ASSERT_EQUAL_UINT(0, watchdog_disable_fake.call_count);
+    TEST_ASSERT_EQUAL_UINT(0, watchdog_enable_fake.call_count);
+    TEST_ASSERT_TRUE(watchdog_update_fake.call_count >= 1);
+
+    RESET_FAKE(watchdog_enable);
+    RESET_FAKE(watchdog_disable);
+    RESET_FAKE(watchdog_update);
+    set_active_low_wake_lines_idle();
+    mock_pico_set_powman_configure_valid(true);
+    mock_pico_set_powman_set_power_state_rc(PICO_ERROR_GENERIC);
+
+    TEST_ASSERT_EQUAL_INT(PICO_ERROR_GENERIC, hibernate_enter());
+    TEST_ASSERT_EQUAL_UINT(1, watchdog_disable_fake.call_count);
+    TEST_ASSERT_EQUAL_UINT(1, watchdog_enable_fake.call_count);
+    TEST_ASSERT_EQUAL_UINT32(WP5_HW_WATCHDOG_TIMEOUT_MS, watchdog_enable_fake.arg0_val);
+    TEST_ASSERT_TRUE(watchdog_enable_fake.arg1_val);
 }
 
 static void test_zero_pulse_interval_clamps_to_one_second(void) {
@@ -467,6 +499,7 @@ int main(void) {
     RUN_TEST(test_low_voltage_shutdown_blocked_outside_state_on);
     RUN_TEST(test_hibernate_clears_scratch_when_configure_wakeup_state_fails);
     RUN_TEST(test_hibernate_restores_stdio_and_usb_when_set_power_state_fails);
+    RUN_TEST(test_hibernate_disables_watchdog_only_after_validation_and_re_enables_on_failure);
     RUN_TEST(test_zero_pulse_interval_clamps_to_one_second);
     return UNITY_END();
 }

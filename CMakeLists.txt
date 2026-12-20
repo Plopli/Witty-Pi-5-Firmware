@@ -63,6 +63,7 @@ function(add_wp5_firmware TARGET_NAME PRODUCT)
         tinyusb_board
         tinyusb_device
         hardware_powman
+        hardware_watchdog
         hardware_i2c
         hardware_adc
         hardware_irq

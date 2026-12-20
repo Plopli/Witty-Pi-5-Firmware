@@ -1,3 +1,5 @@
+#include <hardware/watchdog.h>
+
 #include "flash.h"
 #include "log.h"
 #include "led.h"
@@ -83,6 +85,8 @@ uint8_t root_dir_sector[FAT_BLOCK_SIZE] = {
 int flash_write_4k_sector(int offset, uint8_t *b0, uint8_t *b1, uint8_t *b2, uint8_t *b3, 
                            uint8_t *b4, uint8_t *b5, uint8_t *b6, uint8_t *b7) {
     
+    watchdog_update();
+
     uint8_t zeros[FAT_BLOCK_SIZE] = {};
     
     int index = FLASH_FAT_OFFSET + offset;
@@ -243,6 +247,7 @@ bool flash_fatfs_write_offset(uint32_t block, uint32_t offset, const uint8_t *bu
 
     // Process every affected flash sector
     for (uint32_t curr_sector = start_flash_sector; curr_sector <= end_flash_sector; curr_sector++) {
+        watchdog_update();
         // Read current flash sector
         uint32_t curr_sector_addr = FLASH_FAT_OFFSET + (curr_sector * FLASH_SECTOR_SIZE);
         memcpy(sector_buffer, (const uint8_t *)(XIP_BASE + curr_sector_addr), FLASH_SECTOR_SIZE);

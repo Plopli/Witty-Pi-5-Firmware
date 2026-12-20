@@ -3,6 +3,7 @@
 #include <string.h>
 #include <ctype.h>
 #include <ff.h>
+#include <hardware/watchdog.h>
 
 #include "main.h"
 #include "script.h"
@@ -571,6 +572,7 @@ bool convert_act_to_skd(const char* act_script_path, const char* skd_script_path
     }
     
     while (f_read_line(line_buffer, sizeof(line_buffer), &act_file)) {
+        watchdog_update();
         // Skip leading whitespace
         char* line = line_buffer;
         while (*line == ' ' || *line == '\t') {
@@ -749,6 +751,7 @@ bool convert_wpi_to_act(const char* wpi_script_path, const char* act_script_path
     
     // Process each action and write to .act file
     for (int i = 0; i < num_actions; i++) {
+        watchdog_update();
         DateTime dt;
         timestamp_to_datetime(actions[i].time, &dt);
         

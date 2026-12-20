@@ -222,6 +222,10 @@ int main() {
     rtc_init(rtc_alarm_occuried_callback); // Initialize RTC
     dst_register_config_callbacks();
 
+    if (watchdog_caused_reboot()) {
+        debug_log("WARNING: MCU rebooted by hardware watchdog!\n");
+    }
+
     ts_init(ts_below_temperature_callback, ts_over_temperature_callback); // Initialize temperature sensor
 
     button_init(button_pressed_callback, button_released_callback, button_long_pressed_callback);  // Initialize button
@@ -345,6 +349,8 @@ int main() {
         }
     }
 
+    watchdog_enable(WP5_HW_WATCHDOG_TIMEOUT_MS, true);
+
     board_init();
     tud_init(BOARD_TUD_RHPORT);
 
@@ -382,6 +388,7 @@ int main() {
 
     // Main loop
     while (true) {
+        watchdog_update();
         tud_task();
         usb_msc_process_task();
         i2c_process_pending_admin_command();  // Process deferred admin commands (FS ops outside I2C IRQ)
