@@ -399,8 +399,11 @@ int main() {
             ts_process_alert();
         }
         action_scheduler_process_task();      // Process deferred alarm, temp retry, and voltage polling tasks
-        rtc_process_pending_alarm_conf();  // Process deferred alarm configurations
-        rtc_process_pending_powman_sync(); // Process coalesced POWMAN syncs outside I2C1 ISR
+        bool transfer_active = i2c_is_file_transfer_active();
+        if (!transfer_active) {
+            rtc_process_pending_alarm_conf();  // Process deferred alarm configurations
+            rtc_process_pending_powman_sync(); // Process coalesced POWMAN syncs outside I2C1 ISR
+        }
         if (rtc_take_gpio_alarm()) {
             bool changed = dst_process_due_transition();
             if (dst_configured_alarm_ready(false)) {
@@ -429,8 +432,7 @@ int main() {
         process_log_task();
         process_conf_task();
 		if (!factory_reset_pending && conf_get(CONF_BOOTSEL_FTY_RST)) {
-			bool i2c_transfer_active = i2c_is_upload_active() || file_admin_download_is_active();
-			check_bootsel_button_gated(i2c_transfer_active, NULL, NULL, bootsel_long_pressed_callback);
+			check_bootsel_button_gated(i2c_is_file_transfer_active(), NULL, NULL, bootsel_long_pressed_callback);
 		}
         if (current_rpi_state == STATE_OFF) {
             // Let the deferred writer retry before another forced sleep attempt.

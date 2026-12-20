@@ -27,6 +27,7 @@ FAKE_VALUE_FUNC(bool, can_vin_turn_off_rpi);
 FAKE_VALUE_FUNC(bool, can_temperature_turn_off_rpi);
 FAKE_VALUE_FUNC(bool, can_cur_time_turn_off_rpi);
 FAKE_VALUE_FUNC(int, power_source_polling);
+FAKE_VALUE_FUNC(bool, i2c_is_file_transfer_active);
 
 static uint8_t fake_alarm1_second;
 static uint8_t fake_alarm2_second;
@@ -85,6 +86,7 @@ void setUp(void) {
     RESET_FAKE(can_temperature_turn_off_rpi);
     RESET_FAKE(can_cur_time_turn_off_rpi);
     RESET_FAKE(power_source_polling);
+    RESET_FAKE(i2c_is_file_transfer_active);
     FFF_RESET_HISTORY();
 
     request_startup_fake.custom_fake = record_startup_context;
@@ -272,6 +274,27 @@ static void test_default_on_cancels_when_rpi_leaves_state_off(void) {
     TEST_ASSERT_EQUAL_UINT(0, request_startup_fake.call_count);
 }
 
+static void test_voltage_check_deferred_during_file_transfer_while_alarms_still_run(void) {
+    /* Arm both periodic voltage check and a 1s startup alarm */
+    action_scheduler_start_voltage_check();
+    fake_alarm1_second = 0x01;
+    rtc_get_alarm_type_fake.return_val = ALARM_TYPE_STARTUP;
+    rtc_alarm_occuried_callback();
+
+    i2c_is_file_transfer_active_fake.return_val = true;
+    mock_pico_advance_time_us(1000000ULL);
+    action_scheduler_process_task();
+
+    /* Startup alarm must still execute immediately; voltage check must be deferred */
+    TEST_ASSERT_EQUAL_UINT(1, request_startup_fake.call_count);
+    TEST_ASSERT_EQUAL_UINT(0, power_source_polling_fake.call_count);
+
+    /* Once the transfer ends, the preserved pending voltage check runs immediately */
+    i2c_is_file_transfer_active_fake.return_val = false;
+    action_scheduler_process_task();
+    TEST_ASSERT_EQUAL_UINT(1, power_source_polling_fake.call_count);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_scheduled_shutdown_is_deferred_out_of_timer_isr);
@@ -283,5 +306,6 @@ int main(void) {
     RUN_TEST(test_default_on_immediate_and_disabled_modes);
     RUN_TEST(test_default_on_countdown_is_non_blocking_and_fires_at_deadline);
     RUN_TEST(test_default_on_cancels_when_rpi_leaves_state_off);
+    RUN_TEST(test_voltage_check_deferred_during_file_transfer_while_alarms_still_run);
     return UNITY_END();
 }

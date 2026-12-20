@@ -237,18 +237,22 @@ void ts_over_temperature_callback(void) {
 }
 
 void action_scheduler_process_task(void) {
+    bool defer_voltage = i2c_is_file_transfer_active();
+
     uint32_t irq_state = save_and_disable_interrupts();
     bool do_shutdown = shutdown_alarm_due;
     bool do_startup = startup_alarm_due;
     bool do_retry_over = retry_over_temp_due;
     bool do_retry_below = retry_below_temp_due;
-    bool do_voltage = voltage_check_due;
+    bool do_voltage = !defer_voltage && voltage_check_due;
 
     shutdown_alarm_due = false;
     startup_alarm_due = false;
     retry_over_temp_due = false;
     retry_below_temp_due = false;
-    voltage_check_due = false;
+    if (do_voltage) {
+        voltage_check_due = false;
+    }
     restore_interrupts(irq_state);
 
     if (do_shutdown) {

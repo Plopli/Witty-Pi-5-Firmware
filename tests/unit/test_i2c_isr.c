@@ -60,6 +60,7 @@ FAKE_VOID_FUNC(create_default_dirs);
 FAKE_VALUE_FUNC(bool, file_exists, const char *);
 FAKE_VALUE_FUNC(bool, file_delete, const char *);
 FAKE_VALUE_FUNC(bool, file_copy, const char *, const char *);
+FAKE_VALUE_FUNC(bool, file_admin_download_is_active);
 
 FAKE_VALUE_FUNC(bool, conf_set, const char *, uint8_t);
 FAKE_VOID_FUNC(conf_reset);
@@ -173,6 +174,7 @@ void setUp(void) {
     RESET_FAKE(flash_fatfs_init);
     RESET_FAKE(unmount_fatfs);
     RESET_FAKE(mount_fatfs);
+    RESET_FAKE(file_admin_download_is_active);
     RESET_FAKE(create_default_dirs);
     RESET_FAKE(file_exists);
     RESET_FAKE(file_delete);
@@ -685,6 +687,22 @@ static void test_upload_coalesced_rx_fifo_writes_self_sync_without_injecting_0x4
     TEST_ASSERT_EQUAL_UINT8(DIRECTORY_SCHEDULE, simulate_i2c_read_reg(I2C_ADMIN_DIR));
 }
 
+static void test_file_transfer_active_combines_upload_and_download(void) {
+    file_admin_download_is_active_fake.return_val = false;
+    TEST_ASSERT_FALSE(i2c_is_file_transfer_active());
+
+    simulate_i2c_write_reg(I2C_ADMIN_UPLOAD, PACKET_BEGIN);
+    TEST_ASSERT_TRUE(i2c_is_file_transfer_active());
+
+    simulate_i2c_write_reg(I2C_ADMIN_UPLOAD, PACKET_END);
+    TEST_ASSERT_FALSE(i2c_is_file_transfer_active());
+
+    file_admin_download_is_active_fake.return_val = true;
+    TEST_ASSERT_TRUE(i2c_is_file_transfer_active());
+    file_admin_download_is_active_fake.return_val = false;
+    TEST_ASSERT_FALSE(i2c_is_file_transfer_active());
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_i2c_slave_request_in_isr_uses_busy_wait_not_sleep);
@@ -714,5 +732,6 @@ int main(void) {
     RUN_TEST(test_rx8025_time_writes_schedule_coalesced_sync_not_sync_in_isr);
     RUN_TEST(test_i2c0_timeout_preserves_cached_tmp112_and_aborts_rmw);
     RUN_TEST(test_upload_coalesced_rx_fifo_writes_self_sync_without_injecting_0x43);
+    RUN_TEST(test_file_transfer_active_combines_upload_and_download);
     return UNITY_END();
 }

@@ -259,6 +259,9 @@ bool rtc_take_gpio_alarm(void) {
 
 // Callback for writting RTC time to powman timer 
 int64_t sync_time_callback(alarm_id_t id, void *user_data) {
+    if (i2c_is_file_transfer_active()) {
+        return 1000000;
+    }
     bool rtc_time_is_valid;
 	uint64_t ts = rtc_get_timestamp(&rtc_time_is_valid);
 	if (rtc_time_is_valid) {
@@ -545,6 +548,9 @@ bool rtc_set_timestamp(int64_t timestamp) {
 
 // Callback for synchronizing the powman timer with RTC
 int64_t sync_powman_timer_callback(alarm_id_t id, void *user_data) {
+    if (i2c_is_file_transfer_active()) {
+        return 100000;
+    }
     bool rtc_time_is_valid;
 	uint64_t ts = rtc_get_timestamp(&rtc_time_is_valid);
 	if (rtc_time_is_valid) {
@@ -839,6 +845,9 @@ bool rtc_flush_pending_alarm_conf(void) {
  * Process deferred RTC alarm configurations when the coalescing delay expires.
  */
 void rtc_process_pending_alarm_conf(void) {
+    if (i2c_is_file_transfer_active()) {
+        return;
+    }
     if (alarm_conf_apply_scheduled && time_reached(alarm_conf_apply_after)) {
         (void)rtc_flush_pending_alarm_conf();
     }
@@ -859,6 +868,9 @@ bool rtc_has_pending_powman_sync(void) {
 }
 
 void rtc_process_pending_powman_sync(void) {
+    if (i2c_is_file_transfer_active()) {
+        return;
+    }
     uint32_t irq_state = save_and_disable_interrupts();
     bool pending = powman_sync_pending;
     uint64_t deadline = powman_sync_apply_after_us;

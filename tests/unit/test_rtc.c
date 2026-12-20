@@ -41,6 +41,7 @@ FAKE_VALUE_FUNC(bool, dst_get_standard_now, int64_t *);
 FAKE_VALUE_FUNC(int64_t, dst_action_to_standard, int64_t);
 FAKE_VALUE_FUNC(int64_t, dst_action_to_hardware_local, int64_t);
 FAKE_VALUE_FUNC(bool, dst_process_due_transition);
+FAKE_VALUE_FUNC(bool, i2c_is_file_transfer_active);
 
 void debug_log(const char *fmt, ...) {
     (void)fmt;
@@ -114,6 +115,7 @@ void setUp(void) {
     RESET_FAKE(dst_action_to_standard);
     RESET_FAKE(dst_action_to_hardware_local);
     RESET_FAKE(dst_process_due_transition);
+    RESET_FAKE(i2c_is_file_transfer_active);
     FFF_RESET_HISTORY();
 
     i2c_read_from_slave_fake.custom_fake = fake_rtc_i2c_read;
@@ -308,6 +310,36 @@ static void test_rtc_handles_i2c_timeout_errors_safely(void) {
     TEST_ASSERT_FALSE(rtc_set_time(&dt));
 }
 
+static void test_powman_sync_deferred_during_file_transfer_and_runs_after(void) {
+    /* Clear any pending flag from prior tests */
+    RESET_FAKE(i2c_read_from_slave);
+    i2c_read_from_slave_fake.custom_fake = fake_rtc_i2c_read;
+    i2c_is_file_transfer_active_fake.return_val = false;
+    rtc_flush_pending_powman_sync();
+    RESET_FAKE(i2c_read_from_slave);
+    i2c_read_from_slave_fake.custom_fake = fake_rtc_i2c_read;
+
+    mock_pico_set_time_us(2000000ULL);
+    rtc_schedule_powman_sync();
+
+    /* Advance past the 100 ms debounce while a file transfer is active */
+    i2c_is_file_transfer_active_fake.return_val = true;
+    mock_pico_advance_time_us(150000ULL);
+    rtc_process_pending_powman_sync();
+    TEST_ASSERT_TRUE(rtc_has_pending_powman_sync());
+    TEST_ASSERT_EQUAL_UINT(0, mock_pico_active_alarm_count());
+    TEST_ASSERT_EQUAL_UINT(0, i2c_read_from_slave_fake.call_count);
+
+    /* Transfer finishes -> next poll schedules and executes the sync once */
+    i2c_is_file_transfer_active_fake.return_val = false;
+    rtc_process_pending_powman_sync();
+    TEST_ASSERT_FALSE(rtc_has_pending_powman_sync());
+    TEST_ASSERT_EQUAL_UINT(1, mock_pico_active_alarm_count());
+
+    mock_pico_advance_time_us(100000ULL);
+    TEST_ASSERT_EQUAL_UINT(1, i2c_read_from_slave_fake.call_count);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_can_cur_time_turn_off_rpi_returns_false_when_alarm_unconfigured);
@@ -321,5 +353,6 @@ int main(void) {
     RUN_TEST(test_on_alarm_conf_changed_tracks_alarm_seconds);
     RUN_TEST(test_powman_sync_coalesces_sequential_writes_to_one_sync);
     RUN_TEST(test_rtc_handles_i2c_timeout_errors_safely);
+    RUN_TEST(test_powman_sync_deferred_during_file_transfer_and_runs_after);
     return UNITY_END();
 }

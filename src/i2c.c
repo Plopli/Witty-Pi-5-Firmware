@@ -1666,3 +1666,7 @@ bool i2c_is_upload_active(void) {
 
     return active;
 }
+
+bool i2c_is_file_transfer_active(void) {
+    return i2c_is_upload_active() || file_admin_download_is_active();
+}

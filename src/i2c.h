@@ -348,4 +348,7 @@ bool i2c_download_stream_has_pending_data(void);
 /** Check whether an I2C_ADMIN_UPLOAD (0x43) frame is actively open (with stale-frame expiry). */
 bool i2c_is_upload_active(void);
 
+/** Check whether an I2C file upload or download transfer is currently active. */
+bool i2c_is_file_transfer_active(void);
+
 #endif
