@@ -547,3 +547,12 @@ uint8_t file_admin_log_truncate(void) {
 
     return log_truncate_files() ? ADMIN_STATUS_OK : ADMIN_STATUS_IO_ERROR;
 }
+
+uint8_t file_admin_download_resend(void) {
+    if (!download_state.has_staged_chunk || i2c_get_download_buffer_len() == 0) {
+        return ADMIN_STATUS_INVALID_PACKET;
+    }
+
+    i2c_set_download_buffer_index(0);
+    return ADMIN_STATUS_OK;
+}

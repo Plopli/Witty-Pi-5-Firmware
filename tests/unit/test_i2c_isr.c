@@ -110,6 +110,7 @@ FAKE_VALUE_FUNC(uint8_t, file_admin_load_chunk);
 FAKE_VALUE_FUNC(uint8_t, file_admin_log_ram_snapshot);
 FAKE_VALUE_FUNC(uint8_t, file_admin_log_tail);
 FAKE_VALUE_FUNC(uint8_t, file_admin_log_truncate);
+FAKE_VALUE_FUNC(uint8_t, file_admin_download_resend);
 
 FAKE_VALUE_FUNC(FRESULT, f_opendir, DIR *, const char *);
 FAKE_VALUE_FUNC(FRESULT, f_readdir, DIR *, FILINFO *);
@@ -711,15 +712,19 @@ static void test_ext_magic_and_caps_are_read_only(void) {
     simulate_i2c_write_reg(I2C_EXT_MAGIC, 0x42);
     TEST_ASSERT_EQUAL_HEX8(WP5_EXT_MAGIC, simulate_i2c_read_reg(I2C_EXT_MAGIC));
 
-    TEST_ASSERT_EQUAL_HEX8(WP5_CAP_LOG_EXT, simulate_i2c_read_reg(I2C_EXT_CAPS));
+    TEST_ASSERT_EQUAL_HEX8(WP5_CAP_LOG_EXT | WP5_CAP_TRANSFER_EXT, simulate_i2c_read_reg(I2C_EXT_CAPS));
     simulate_i2c_write_reg(I2C_EXT_CAPS, 0xFF);
-    TEST_ASSERT_EQUAL_HEX8(WP5_CAP_LOG_EXT, simulate_i2c_read_reg(I2C_EXT_CAPS));
+    TEST_ASSERT_EQUAL_HEX8(WP5_CAP_LOG_EXT | WP5_CAP_TRANSFER_EXT, simulate_i2c_read_reg(I2C_EXT_CAPS));
 
-    for (uint8_t reg = 0x4B; reg <= 0x4F; reg++) {
+    for (uint8_t reg = 0x4B; reg <= 0x4D; reg++) {
         TEST_ASSERT_EQUAL_HEX8(0x00, simulate_i2c_read_reg(reg));
         simulate_i2c_write_reg(reg, 0xAB);
         TEST_ASSERT_EQUAL_HEX8(0x00, simulate_i2c_read_reg(reg));
     }
+
+    TEST_ASSERT_EQUAL_UINT8(WP5_UPLOAD_BURST_MAX, simulate_i2c_read_reg(I2C_EXT_BURST_MAX));
+    simulate_i2c_write_reg(I2C_EXT_BURST_MAX, 99);
+    TEST_ASSERT_EQUAL_UINT8(WP5_UPLOAD_BURST_MAX, simulate_i2c_read_reg(I2C_EXT_BURST_MAX));
 }
 
 static void test_ext_param_rw_and_guarded_while_command_pending(void) {
@@ -768,6 +773,105 @@ static void test_log_ext_admin_commands_dispatch(void) {
     TEST_ASSERT_EQUAL_UINT(1, file_admin_log_ram_snapshot_fake.call_count);
     TEST_ASSERT_EQUAL_UINT(1, file_admin_log_tail_fake.call_count);
     TEST_ASSERT_EQUAL_UINT(1, file_admin_log_truncate_fake.call_count);
+
+    RESET_FAKE(file_admin_download_resend);
+    file_admin_download_resend_fake.return_val = ADMIN_STATUS_OK;
+    simulate_i2c_write_reg(I2C_ADMIN_PASSWORD, (uint8_t)(I2C_ADMIN_PWD_CMD_DOWNLOAD_RESEND >> 8));
+    simulate_i2c_write_reg(I2C_ADMIN_COMMAND, (uint8_t)(I2C_ADMIN_PWD_CMD_DOWNLOAD_RESEND & 0xFF));
+    i2c_process_pending_admin_command();
+    TEST_ASSERT_EQUAL_HEX8(ADMIN_STATUS_OK, simulate_i2c_read_reg(I2C_ADMIN_CONTEXT));
+    TEST_ASSERT_EQUAL_UINT(1, file_admin_download_resend_fake.call_count);
+}
+
+static void push_i2c_burst_stream(const uint8_t *bytes, size_t len, bool send_finish) {
+    mock_pico_set_in_isr(true);
+    for (size_t i = 0; i < len; i++) {
+        mock_pico_i2c_push_rx_byte(bytes[i]);
+        captured_slave_handler(i2c1, I2C_SLAVE_RECEIVE);
+    }
+    if (send_finish) {
+        captured_slave_handler(i2c1, I2C_SLAVE_FINISH);
+    }
+    mock_pico_set_in_isr(false);
+}
+
+static void test_burst_upload_self_syncs_and_rejects_invalid_lengths(void) {
+    /* Valid single burst of 12 bytes */
+    const uint8_t burst1[] = {I2C_ADMIN_UPLOAD_BURST, 12, '<','t','|','a','b','c','d','e','|','0','0','>'};
+    push_i2c_burst_stream(burst1, sizeof(burst1), true);
+    TEST_ASSERT_FALSE(i2c_is_upload_active());
+    TEST_ASSERT_EQUAL_UINT(12, i2c_get_upload_buffer_len());
+    TEST_ASSERT_EQUAL_MEMORY("<t|abcde|00>", i2c_get_upload_buffer(), 12);
+
+    /* Coalesced back-to-back burst frames in a single RX FIFO drain (no STOP between) */
+    const uint8_t burst_coal[] = {
+        I2C_ADMIN_UPLOAD_BURST, 4, '<','a','b','c',
+        I2C_ADMIN_UPLOAD_BURST, 3, 'd','e','>'
+    };
+    push_i2c_burst_stream(burst_coal, sizeof(burst_coal), true);
+    TEST_ASSERT_FALSE(i2c_is_upload_active());
+    TEST_ASSERT_EQUAL_UINT(7, i2c_get_upload_buffer_len());
+    TEST_ASSERT_EQUAL_MEMORY("<abcde>", i2c_get_upload_buffer(), 7);
+
+    /* Mix legacy 0x43 and burst 0x4F cleanly (while in /schedule) */
+    simulate_i2c_write_reg(I2C_ADMIN_DIR, DIRECTORY_SCHEDULE);
+    simulate_i2c_write_reg(I2C_ADMIN_UPLOAD, '<');
+    TEST_ASSERT_TRUE(i2c_is_upload_active());
+    const uint8_t burst_mid[] = {I2C_ADMIN_UPLOAD_BURST, 2, 'X','Y'};
+    push_i2c_burst_stream(burst_mid, sizeof(burst_mid), true);
+    TEST_ASSERT_TRUE(i2c_is_upload_active());
+    simulate_i2c_write_reg(I2C_ADMIN_UPLOAD, '>');
+    TEST_ASSERT_FALSE(i2c_is_upload_active());
+    TEST_ASSERT_EQUAL_UINT(4, i2c_get_upload_buffer_len());
+    TEST_ASSERT_EQUAL_MEMORY("<XY>", i2c_get_upload_buffer(), 4);
+
+    /* Invalid len == 0 must NOT corrupt upload_buffer or subsequent registers */
+    const uint8_t bad_zero[] = {I2C_ADMIN_UPLOAD_BURST, 0, I2C_ADMIN_DIR, DIRECTORY_LOG};
+    push_i2c_burst_stream(bad_zero, sizeof(bad_zero), true);
+    TEST_ASSERT_EQUAL_UINT8(DIRECTORY_SCHEDULE, simulate_i2c_read_reg(I2C_ADMIN_DIR));
+    TEST_ASSERT_EQUAL_UINT(4, i2c_get_upload_buffer_len());
+
+    /* Invalid len > 32 (33) must be discarded safely */
+    const uint8_t bad_over[] = {I2C_ADMIN_UPLOAD_BURST, 33, '<','Z','>'};
+    push_i2c_burst_stream(bad_over, sizeof(bad_over), true);
+    TEST_ASSERT_EQUAL_UINT(4, i2c_get_upload_buffer_len());
+    TEST_ASSERT_EQUAL_MEMORY("<XY>", i2c_get_upload_buffer(), 4);
+
+    /* Write-only register reads 0x00 */
+    TEST_ASSERT_EQUAL_HEX8(0x00, simulate_i2c_read_reg(I2C_ADMIN_UPLOAD_BURST));
+}
+
+static void test_transfer_registers_credit_throttled_implicit_heartbeat(void) {
+    /* While STATE_OFF, transfer registers must NOT credit heartbeat */
+    current_rpi_state = STATE_OFF;
+    RESET_FAKE(reset_heatbeat_checking_timer);
+    RESET_FAKE(clear_system_up_timer);
+    mock_pico_set_time_us(1000000ULL);
+    (void)simulate_i2c_read_reg(I2C_ADMIN_DOWNLOAD);
+    simulate_i2c_write_reg(I2C_ADMIN_UPLOAD, '<');
+    TEST_ASSERT_EQUAL_UINT(0, reset_heatbeat_checking_timer_fake.call_count);
+
+    /* While STATE_ON, 0x42 read credits heartbeat once per >500ms window */
+    current_rpi_state = STATE_ON;
+    (void)simulate_i2c_read_reg(I2C_ADMIN_DOWNLOAD);
+    TEST_ASSERT_EQUAL_UINT(1, reset_heatbeat_checking_timer_fake.call_count);
+    TEST_ASSERT_EQUAL_UINT(1, clear_system_up_timer_fake.call_count);
+
+    /* Within 500ms -> throttled */
+    mock_pico_set_time_us(1400000ULL);
+    simulate_i2c_write_reg(I2C_ADMIN_UPLOAD, 'A');
+    TEST_ASSERT_EQUAL_UINT(1, reset_heatbeat_checking_timer_fake.call_count);
+
+    /* After >500ms -> 0x43 credits heartbeat */
+    mock_pico_set_time_us(1600000ULL);
+    simulate_i2c_write_reg(I2C_ADMIN_UPLOAD, 'B');
+    TEST_ASSERT_EQUAL_UINT(2, reset_heatbeat_checking_timer_fake.call_count);
+
+    /* After >500ms -> 0x4F burst credits heartbeat */
+    mock_pico_set_time_us(2200000ULL);
+    const uint8_t burst[] = {I2C_ADMIN_UPLOAD_BURST, 2, 'C','>'};
+    push_i2c_burst_stream(burst, sizeof(burst), true);
+    TEST_ASSERT_EQUAL_UINT(3, reset_heatbeat_checking_timer_fake.call_count);
 }
 
 int main(void) {
@@ -803,5 +907,7 @@ int main(void) {
     RUN_TEST(test_ext_magic_and_caps_are_read_only);
     RUN_TEST(test_ext_param_rw_and_guarded_while_command_pending);
     RUN_TEST(test_log_ext_admin_commands_dispatch);
+    RUN_TEST(test_burst_upload_self_syncs_and_rejects_invalid_lengths);
+    RUN_TEST(test_transfer_registers_credit_throttled_implicit_heartbeat);
     return UNITY_END();
 }

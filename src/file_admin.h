@@ -93,4 +93,10 @@ uint8_t file_admin_log_tail(void);
  */
 uint8_t file_admin_log_truncate(void);
 
+/**
+ * Rewind download_buffer_index to 0 so the currently staged download chunk
+ * (data or EOF) is re-delivered without advancing the file/RAM offset.
+ */
+uint8_t file_admin_download_resend(void);
+
 #endif

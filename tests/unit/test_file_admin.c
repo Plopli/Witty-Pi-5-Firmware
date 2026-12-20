@@ -27,6 +27,7 @@ FAKE_VALUE_FUNC(bool, i2c_unpack_filename, const uint8_t *, size_t, char *, size
 FAKE_VALUE_FUNC(uint8_t *, i2c_get_download_buffer);
 FAKE_VALUE_FUNC(uint8_t, i2c_calculate_crc8, const uint8_t *, size_t);
 FAKE_VOID_FUNC(i2c_set_download_buffer_len, size_t);
+FAKE_VALUE_FUNC(size_t, i2c_get_download_buffer_len);
 FAKE_VOID_FUNC(i2c_set_download_buffer_index, int);
 FAKE_VALUE_FUNC(const char *, i2c_get_dir_path, uint8_t);
 FAKE_VALUE_FUNC(uint8_t, i2c_get_ext_param);
@@ -62,6 +63,7 @@ void setUp(void) {
     RESET_FAKE(i2c_get_download_buffer);
     RESET_FAKE(i2c_calculate_crc8);
     RESET_FAKE(i2c_set_download_buffer_len);
+    RESET_FAKE(i2c_get_download_buffer_len);
     RESET_FAKE(i2c_set_download_buffer_index);
     RESET_FAKE(i2c_get_dir_path);
     RESET_FAKE(i2c_get_ext_param);
@@ -320,6 +322,43 @@ static void test_log_truncate_clears_active_log_download_and_propagates_status(v
     TEST_ASSERT_EQUAL_UINT8(ADMIN_STATUS_IO_ERROR, file_admin_log_truncate());
 }
 
+static size_t fake_staged_dl_len = 0;
+static void track_dl_len(size_t len) { fake_staged_dl_len = len; }
+static size_t get_tracked_dl_len(void) { return fake_staged_dl_len; }
+
+static void test_download_resend_rewinds_without_advancing_offset(void) {
+    fake_staged_dl_len = 0;
+    i2c_set_download_buffer_len_fake.custom_fake = track_dl_len;
+    i2c_get_download_buffer_len_fake.custom_fake = get_tracked_dl_len;
+
+    /* No active/staged download -> INVALID_PACKET */
+    file_admin_clear_download_state();
+    TEST_ASSERT_EQUAL_UINT8(ADMIN_STATUS_INVALID_PACKET, file_admin_download_resend());
+
+    /* Stage multi-chunk RAM snapshot (4500 B -> chunk 1 = 4000 B, chunk 2 = 500 B) */
+    fake_ram_src_len = 4500;
+    for (size_t i = 0; i < fake_ram_src_len; i++) {
+        fake_ram_src[i] = (uint8_t)('0' + (i % 10));
+    }
+    log_copy_ring_buffer_fake.custom_fake = fake_copy_ram;
+    i2c_calculate_crc8_fake.custom_fake = real_crc8;
+
+    TEST_ASSERT_EQUAL_UINT8(ADMIN_STATUS_OK, file_admin_log_ram_snapshot());
+    TEST_ASSERT_EQUAL_UINT(4010, fake_staged_dl_len);
+
+    /* Simulate host reading part of chunk 1, then requesting resend */
+    RESET_FAKE(i2c_set_download_buffer_index);
+    TEST_ASSERT_EQUAL_UINT8(ADMIN_STATUS_OK, file_admin_download_resend());
+    TEST_ASSERT_EQUAL_UINT(1, i2c_set_download_buffer_index_fake.call_count);
+    TEST_ASSERT_EQUAL_INT(0, i2c_set_download_buffer_index_fake.arg0_val);
+    TEST_ASSERT_EQUAL_MEMORY("<0FA0|", fake_download_buf, 6);
+
+    /* Next chunk still advances cleanly to chunk 2 (500 B = 0x01F4) */
+    TEST_ASSERT_EQUAL_UINT8(ADMIN_STATUS_OK, file_admin_load_chunk());
+    TEST_ASSERT_EQUAL_UINT(510, fake_staged_dl_len);
+    TEST_ASSERT_EQUAL_MEMORY("<01F4|", fake_download_buf, 6);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_download_rejects_when_upload_buffer_overflowed);
@@ -330,5 +369,6 @@ int main(void) {
     RUN_TEST(test_log_ram_snapshot_streams_multi_chunk_without_fatfs);
     RUN_TEST(test_log_tail_seeks_default_custom_small_and_missing);
     RUN_TEST(test_log_truncate_clears_active_log_download_and_propagates_status);
+    RUN_TEST(test_download_resend_rewinds_without_advancing_offset);
     return UNITY_END();
 }

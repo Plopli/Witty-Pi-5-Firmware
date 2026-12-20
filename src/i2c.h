@@ -117,7 +117,9 @@
 #define I2C_EXT_MAGIC               72  // [0x48] RO extended protocol magic (0xA5)
 #define I2C_EXT_CAPS                73  // [0x49] RO extended protocol capability bitmask
 #define I2C_EXT_PARAM               74  // [0x4A] RW extended protocol parameter (default 0)
-/* Reserved: 0x4B..0x4F for extended telemetry, burst max, and burst upload */
+/* Reserved: 0x4B..0x4D for extended telemetry */
+#define I2C_EXT_BURST_MAX           78  // [0x4E] RO max burst upload payload length (32)
+#define I2C_ADMIN_UPLOAD_BURST      79  // [0x4F] WO length-prefixed burst upload [0x4F, len, b0..b_{len-1}]
 
 #define I2C_ADMIN_LAST              79  // ------
 
@@ -125,6 +127,7 @@
 #define WP5_CAP_LOG_EXT             (1u << 0)  // 0x01: RAM snapshot, log tail, log truncate
 #define WP5_CAP_TRANSFER_EXT        (1u << 1)  // 0x02: chunk resend, burst upload, transfer heartbeat
 #define WP5_CAP_TELEMETRY_EXT       (1u << 2)  // 0x04: status flags, counters, debounce, early cut
+#define WP5_UPLOAD_BURST_MAX        32u
 
 
 /*
@@ -184,6 +187,7 @@
 #define I2C_ADMIN_PWD_CMD_LOG_RAM_SNAPSHOT          0xA661
 #define I2C_ADMIN_PWD_CMD_LOG_TAIL                  0xA762
 #define I2C_ADMIN_PWD_CMD_LOG_TRUNCATE              0xA863
+#define I2C_ADMIN_PWD_CMD_DOWNLOAD_RESEND           0xA964
 
 
 /*
@@ -336,6 +340,9 @@ void i2c_set_download_buffer_index(int index);
 
 /** Set valid length of prepared download packet (including PACKET_END, excluding optional '\0') */
 void i2c_set_download_buffer_len(size_t len);
+
+/** Get valid length of prepared download packet */
+size_t i2c_get_download_buffer_len(void);
 
 /** Get directory path by index (1=root, 2=conf, 3=log, 4=schedule) */
 const char* i2c_get_dir_path(uint8_t dir_index);

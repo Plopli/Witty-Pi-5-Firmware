@@ -76,7 +76,7 @@ _Static_assert(ADMIN_MAX_FILE_CONTENT + ADMIN_DOWNLOAD_PACKET_OVERHEAD <= DOWNLO
 
 #define DIRECTORY_COUNT         4
 
-#define WP5_EXT_CAPS_CURRENT    (WP5_CAP_LOG_EXT)
+#define WP5_EXT_CAPS_CURRENT    (WP5_CAP_LOG_EXT | WP5_CAP_TRANSFER_EXT)
 
 
 int i2c_index = -1;
@@ -113,6 +113,8 @@ static bool upload_buffer_overflow = false;
 static size_t upload_buffer_len = 0;
 static volatile bool upload_frame_active = false;
 static volatile uint64_t upload_last_byte_us = 0;
+static uint8_t upload_burst_remaining = 0;
+static bool upload_burst_discard = false;
 
 typedef struct {  // Pending command snapshot
     uint8_t dir;
@@ -430,6 +432,10 @@ void i2c_set_download_buffer_len(size_t len) {
     download_buffer_len = len;
 }
 
+size_t i2c_get_download_buffer_len(void) {
+    return download_buffer_len;
+}
+
 const char* i2c_get_dir_path(uint8_t dir_index) {
     if (dir_index >= (uint8_t)(sizeof(dir_names) / sizeof(dir_names[0]))) {
         return "[UNKNOWN]";
@@ -690,6 +696,11 @@ static void run_admin_command_deferred(uint8_t dir, uint8_t pwd, uint8_t cmd) {
         case I2C_ADMIN_PWD_CMD_LOG_TRUNCATE:        // Truncate /log/WittyPi5.log and remove .1
             debug_log("Admin CMD: Log Truncate\n");
             status = file_admin_log_truncate();
+            break;
+
+        case I2C_ADMIN_PWD_CMD_DOWNLOAD_RESEND:     // Resend currently staged download chunk
+            debug_log("Admin CMD: Download Resend\n");
+            status = file_admin_download_resend();
             break;
 
         default:
@@ -1078,7 +1089,58 @@ uint8_t get_read_only_register(uint8_t index) {
 // Handler for slave device connected to Raspberry Pi
 //
 //-----------------------------------------------------------------------------
+static void record_implicit_heartbeat(void) {
+    uint64_t ts = time_us_64() / 1000u;
+    if (!heartbeat_seen || (ts >= heartbeat_update_time && ts - heartbeat_update_time > 500)) {
+        heartbeat_seen = true;
+        heartbeat_update_time = ts;
+        i2c_admin_reg[I2C_ADMIN_HEARTBEAT - I2C_ADMIN_FIRST]++;
+        reset_heatbeat_checking_timer();
+        clear_system_up_timer();
+    }
+}
+
+static void record_transfer_heartbeat(void) {
+    if (current_rpi_state == STATE_ON || current_rpi_state == STATE_STARTING) {
+        record_implicit_heartbeat();
+    }
+}
+
+static void handle_upload_byte(uint8_t data) {
+    // Reset upload state on new packet start
+    if (data == PACKET_BEGIN) {
+        upload_buffer_index = 0;
+        upload_buffer_len = 0;
+        upload_buffer_overflow = false;
+        upload_frame_active = true;
+        upload_last_byte_us = time_us_64();
+    }
+    // Hard boundary protection
+    if (!upload_buffer_overflow) {
+        if (upload_buffer_index < UPLOAD_BUFFER_SIZE) {
+            if (upload_frame_active) {
+                upload_last_byte_us = time_us_64();
+            }
+            upload_buffer[upload_buffer_index++] = data;
+            upload_buffer_len = (size_t)upload_buffer_index;
+            if (data == PACKET_END) {
+                bool added_terminator = false;
+                if (upload_buffer_index < UPLOAD_BUFFER_SIZE) {
+                    upload_buffer[upload_buffer_index++] = '\0';
+                    added_terminator = true;
+                }
+                upload_buffer_len = (size_t)(added_terminator ? upload_buffer_index - 1 : upload_buffer_index);
+                upload_frame_active = false;
+            }
+        } else {
+            upload_buffer_overflow = true;
+            upload_frame_active = false;
+        }
+    }
+}
+
 static void i2c_slave_handler(i2c_inst_t *i2c, i2c_slave_event_t event) {
+    bool keep_i2c_index = false;
     switch (event) {
     case I2C_SLAVE_RECEIVE: // Master has written some data to this slave device
         last_external_i2c_active_time = time_us_64() / 1000u;
@@ -1127,6 +1189,8 @@ static void i2c_slave_handler(i2c_inst_t *i2c, i2c_slave_event_t event) {
                             upload_buffer_len = 0;
                             upload_buffer_overflow = false;
                             upload_frame_active = false;
+                            upload_burst_remaining = 0;
+                            upload_burst_discard = false;
                             file_admin_clear_download_state();  // Clear chunked download session
                             debug_log("Set directory to: %s\n", i2c_get_dir_path(data));
                         }
@@ -1135,40 +1199,33 @@ static void i2c_slave_handler(i2c_inst_t *i2c, i2c_slave_event_t event) {
 					    if (admin_cmd_pending || admin_cmd_running) {
 					        break;
 					    }
-                        // Reset upload state on new packet start
-                        if (data == PACKET_BEGIN) {
-                            upload_buffer_index = 0;
-                            upload_buffer_len = 0;
-                            upload_buffer_overflow = false;
-                            upload_frame_active = true;
-                            upload_last_byte_us = time_us_64();
-                        }
-                        // Hard boundary protection
-                        if (!upload_buffer_overflow) {
-                            if (upload_buffer_index < UPLOAD_BUFFER_SIZE) {
-                                if (upload_frame_active) {
-                                    upload_last_byte_us = time_us_64();
-                                }
-                                upload_buffer[upload_buffer_index++] = data;
-                                upload_buffer_len = (size_t)upload_buffer_index;
-                                if (data == PACKET_END) {
-                                    bool added_terminator = false;
-                                    if (upload_buffer_index < UPLOAD_BUFFER_SIZE) {
-                                        upload_buffer[upload_buffer_index++] = '\0';
-                                        added_terminator = true;
-                                    }
-                                    upload_buffer_len = (size_t)(added_terminator ? upload_buffer_index - 1 : upload_buffer_index);
-                                    upload_frame_active = false;
-                                }
-                            } else {
-                                upload_buffer_overflow = true;
-                                upload_frame_active = false;
-                            }
-                        }
+                        handle_upload_byte(data);
+                        record_transfer_heartbeat();
                         break;
                     case I2C_EXT_PARAM:         // Extended protocol parameter (guarded while cmd pending/running)
                         if (admin_cmd_pending || admin_cmd_running) {
                             i2c_admin_reg[I2C_EXT_PARAM - I2C_ADMIN_FIRST] = old_value;
+                        }
+                        break;
+                    case I2C_ADMIN_UPLOAD_BURST: // Length-prefixed burst upload [0x4F, len, b0..b_{len-1}]
+                        i2c_admin_reg[I2C_ADMIN_UPLOAD_BURST - I2C_ADMIN_FIRST] = old_value;
+                        if (upload_burst_discard) {
+                            keep_i2c_index = true;
+                        } else if (upload_burst_remaining == 0) {
+                            if (data == 0 || data > WP5_UPLOAD_BURST_MAX ||
+                                admin_cmd_pending || admin_cmd_running) {
+                                upload_burst_discard = true;
+                            } else {
+                                upload_burst_remaining = data;
+                            }
+                            keep_i2c_index = true;
+                        } else {
+                            handle_upload_byte(data);
+                            record_transfer_heartbeat();
+                            upload_burst_remaining--;
+                            if (upload_burst_remaining > 0) {
+                                keep_i2c_index = true;
+                            }
                         }
                         break;
                     case I2C_EXT_MAGIC:         // Read-only extended registers and reserved slots
@@ -1176,8 +1233,7 @@ static void i2c_slave_handler(i2c_inst_t *i2c, i2c_slave_event_t event) {
                     case 75: /* 0x4B */
                     case 76: /* 0x4C */
                     case 77: /* 0x4D */
-                    case 78: /* 0x4E */
-                    case 79: /* 0x4F */
+                    case I2C_EXT_BURST_MAX:
                         i2c_admin_reg[i2c_index - I2C_ADMIN_FIRST] = old_value;
                         break;
 				}
@@ -1191,13 +1247,12 @@ static void i2c_slave_handler(i2c_inst_t *i2c, i2c_slave_event_t event) {
                 }
             }
 			i2c_cached_index = i2c_index;
-			/* Reset i2c_index after every data byte (including I2C_ADMIN_UPLOAD 0x43):
-			 * RP2350's RX FIFO does not carry STOP/START delimiters in wp5_i2c_slave,
-			 * so resetting here ensures back-to-back [0x43, b1] STOP [0x43, b2] STOP
-			 * writes coalesced in the RX FIFO self-sync cleanly without injecting 0x43
-			 * into upload_buffer[]. (Future burst uploads should use a dedicated
-			 * register in 0x48..0x4F.) */
-			i2c_index = -1;
+			if (!keep_i2c_index) {
+			    /* Reset i2c_index after every single-byte write (including 0x43) and
+			     * right when a length-prefixed 0x4F burst finishes so back-to-back
+			     * transactions coalesced in the RP2350 RX FIFO self-sync cleanly. */
+			    i2c_index = -1;
+			}
         }
         break;
     case I2C_SLAVE_REQUEST: // Master is requesting data from this slave device
@@ -1221,24 +1276,22 @@ static void i2c_slave_handler(i2c_inst_t *i2c, i2c_slave_event_t event) {
 				} else {
 					data = 0x00;
 				}
+                record_transfer_heartbeat();
             } else if (i2c_index == I2C_EXT_MAGIC) {
                 data = WP5_EXT_MAGIC;
             } else if (i2c_index == I2C_EXT_CAPS) {
                 data = WP5_EXT_CAPS_CURRENT;
-            } else if (i2c_index >= 75 && i2c_index <= 79) {        // Reserved 0x4B..0x4F
+            } else if (i2c_index >= 75 && i2c_index <= 77) {        // Reserved 0x4B..0x4D
+                data = 0x00;
+            } else if (i2c_index == I2C_EXT_BURST_MAX) {
+                data = WP5_UPLOAD_BURST_MAX;
+            } else if (i2c_index == I2C_ADMIN_UPLOAD_BURST) {       // Write-only burst register
                 data = 0x00;
 		    } else {                                                // Master reads a admin register
 		        data = i2c_admin_reg[i2c_index - I2C_ADMIN_FIRST];
 		    }
 		    if (i2c_index == I2C_ADMIN_SHUTDOWN) {   // Master polls shutdown request / implicitly sends heartbeat
-		        uint64_t ts = time_us_64() / 1000u;
-		        if (!heartbeat_seen || (ts >= heartbeat_update_time && ts - heartbeat_update_time > 500)) {
-		            heartbeat_seen = true;
-		            heartbeat_update_time = ts;
-			        i2c_admin_reg[I2C_ADMIN_HEARTBEAT - I2C_ADMIN_FIRST] ++;
-			        reset_heatbeat_checking_timer();
-					clear_system_up_timer();
-			    }
+                record_implicit_heartbeat();
 		    }
 		} else if (i2c_index >= I2C_VREG_FIRST && i2c_index <= I2C_VREG_LAST) { // Read [Virtual register]
             data = get_virtual_register((uint8_t)i2c_index);
@@ -1251,6 +1304,8 @@ static void i2c_slave_handler(i2c_inst_t *i2c, i2c_slave_event_t event) {
         last_external_i2c_active_time = time_us_64() / 1000u;
         external_i2c_seen_activity = true;
         i2c_index = -1;
+        upload_burst_remaining = 0;
+        upload_burst_discard = false;
         break;
     default:
         break;
@@ -1284,6 +1339,8 @@ void i2c_devices_init(void) {
     external_i2c_seen_activity = false;
     upload_frame_active = false;
     upload_last_byte_us = 0;
+    upload_burst_remaining = 0;
+    upload_burst_discard = false;
 
     // Initialize I2C master device
     gpio_init(I2C_MASTER_SDA_PIN);
@@ -1554,6 +1611,8 @@ bool i2c_external_slave_pause(void) {
 
         i2c_index = -1;
         i2c_cached_index = 0;
+        upload_burst_remaining = 0;
+        upload_burst_discard = false;
     }
 
     external_i2c_pause_depth++;
@@ -1617,6 +1676,8 @@ void i2c_external_slave_resume(void) {
 
     i2c_index = -1;
     i2c_cached_index = 0;
+    upload_burst_remaining = 0;
+    upload_burst_discard = false;
 
     /*
      * Rebuild the slave handler/IRQ state and enable slave mode.
