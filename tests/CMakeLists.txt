@@ -113,6 +113,14 @@ add_wp5_unit_test(unit_i2c_isr
     ${WP5_SRC_DIR}/i2c.c
 )
 
+add_wp5_unit_test(unit_i2c_slave
+    unit/test_i2c_slave.c
+    ${WP5_COMPAT_DIR}/wp5_i2c_slave.c
+)
+target_compile_definitions(unit_i2c_slave PRIVATE
+    WP5_UNIT_TEST=1
+)
+
 add_wp5_unit_test(unit_button_isr
     unit/test_button_isr.c
     ${WP5_SRC_DIR}/button.c

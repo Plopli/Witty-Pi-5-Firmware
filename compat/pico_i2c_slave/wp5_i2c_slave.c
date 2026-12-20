@@ -17,8 +17,11 @@ typedef struct i2c_slave {
 static i2c_slave_t i2c_slaves[2];
 
 
-static void __isr __not_in_flash_func(i2c_slave_irq_handler)(void) {
-    uint i2c_index = __get_current_exception() - VTABLE_FIRST_IRQ - I2C0_IRQ;
+#ifdef WP5_UNIT_TEST
+void wp5_i2c_slave_service_irq(uint i2c_index) {
+#else
+static void __not_in_flash_func(wp5_i2c_slave_service_irq)(uint i2c_index) {
+#endif
     i2c_slave_t *slave = &i2c_slaves[i2c_index];
     i2c_inst_t *i2c = i2c_get_instance(i2c_index);
     i2c_hw_t *hw = i2c_get_hw(i2c);
@@ -27,32 +30,53 @@ static void __isr __not_in_flash_func(i2c_slave_irq_handler)(void) {
     if (intr_stat == 0) {
         return;
     }
-    bool do_finish_transfer = false;
+
+    bool do_finish_before_rx = false;
+    bool do_finish_after_rx = false;
+
     if (intr_stat & I2C_IC_INTR_STAT_R_TX_ABRT_BITS) {
-        hw->clr_tx_abrt;
-        do_finish_transfer = true;
+        (void)hw->clr_tx_abrt;
+        do_finish_after_rx = true;
     }
     if (intr_stat & I2C_IC_INTR_STAT_R_START_DET_BITS) {
-        hw->clr_start_det;
-        do_finish_transfer = true;
+        (void)hw->clr_start_det;
+        /* Finish a prior transfer on RESTART only if no unread RX bytes remain
+         * (otherwise START_DET + RX_FULL for a brand-new write would wipe
+         * i2c_index before the payload byte arrives). */
+        if (slave->transfer_in_progress && i2c_get_read_available(i2c) == 0) {
+            do_finish_before_rx = true;
+        }
     }
     if (intr_stat & I2C_IC_INTR_STAT_R_STOP_DET_BITS) {
-        hw->clr_stop_det;
-        do_finish_transfer = true;
+        (void)hw->clr_stop_det;
+        do_finish_after_rx = true;
     }
-    if (do_finish_transfer && slave->transfer_in_progress) {
+
+    if (do_finish_before_rx && slave->transfer_in_progress) {
         slave->handler(i2c, I2C_SLAVE_FINISH);
         slave->transfer_in_progress = false;
     }
-    if (intr_stat & I2C_IC_INTR_STAT_R_RX_FULL_BITS) {
+
+    while (i2c_get_read_available(i2c) > 0) {
         slave->transfer_in_progress = true;
         slave->handler(i2c, I2C_SLAVE_RECEIVE);
     }
+
+    if (do_finish_after_rx && slave->transfer_in_progress) {
+        slave->handler(i2c, I2C_SLAVE_FINISH);
+        slave->transfer_in_progress = false;
+    }
+
     if (intr_stat & I2C_IC_INTR_STAT_R_RD_REQ_BITS) {
-        hw->clr_rd_req;
+        (void)hw->clr_rd_req;
         slave->transfer_in_progress = true;
         slave->handler(i2c, I2C_SLAVE_REQUEST);
     }
+}
+
+static void __isr __not_in_flash_func(i2c_slave_irq_handler)(void) {
+    uint i2c_index = __get_current_exception() - VTABLE_FIRST_IRQ - I2C0_IRQ;
+    wp5_i2c_slave_service_irq(i2c_index);
 }
 
 void wp5_i2c_slave_init(i2c_inst_t *i2c, uint8_t address, i2c_slave_handler_t handler) {

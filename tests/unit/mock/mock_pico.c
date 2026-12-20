@@ -7,6 +7,7 @@
 #include "pico/stdio.h"
 #include "hardware/gpio.h"
 #include "hardware/i2c.h"
+#include "hardware/irq.h"
 #include "hardware/powman.h"
 #include "hardware/sync.h"
 #include "bsp/board.h"
@@ -58,6 +59,8 @@ static i2c_inst_t mock_i2c1_inst = {.index = 1};
 i2c_inst_t *const i2c0 = &mock_i2c0_inst;
 i2c_inst_t *const i2c1 = &mock_i2c1_inst;
 
+static i2c_hw_t mock_i2c_hw[2];
+
 static mock_byte_fifo_t mock_i2c_rx_fifo;
 static mock_byte_fifo_t mock_i2c_tx_fifo;
 
@@ -105,6 +108,7 @@ void mock_pico_reset(void) {
     mock_powman_power_state_rc = PICO_OK;
     mock_powman_configure_valid = true;
 
+    memset(mock_i2c_hw, 0, sizeof(mock_i2c_hw));
     fifo_reset(&mock_i2c_rx_fifo);
     fifo_reset(&mock_i2c_tx_fifo);
 }
@@ -530,6 +534,37 @@ uint i2c_init(i2c_inst_t *i2c, uint baudrate) {
 void i2c_deinit(i2c_inst_t *i2c) {
     (void)i2c;
 }
+
+__attribute__((weak))
+i2c_inst_t *i2c_get_instance(uint num) {
+    return (num == 0u) ? i2c0 : i2c1;
+}
+
+__attribute__((weak))
+uint i2c_hw_index(i2c_inst_t *i2c) {
+    return i2c ? i2c->index : 0u;
+}
+
+__attribute__((weak))
+i2c_hw_t *i2c_get_hw(i2c_inst_t *i2c) {
+    uint idx = i2c ? i2c->index : 0u;
+    if (idx > 1u) {
+        idx = 1u;
+    }
+    return &mock_i2c_hw[idx];
+}
+
+__attribute__((weak))
+size_t i2c_get_read_available(i2c_inst_t *i2c) {
+    (void)i2c;
+    return mock_i2c_rx_fifo.count;
+}
+
+__attribute__((weak)) uint __get_current_exception(void) { return VTABLE_FIRST_IRQ + I2C1_IRQ; }
+__attribute__((weak)) void irq_set_enabled(uint num, bool enabled) { (void)num; (void)enabled; }
+__attribute__((weak)) void irq_set_exclusive_handler(uint num, irq_handler_t handler) { (void)num; (void)handler; }
+__attribute__((weak)) void irq_remove_handler(uint num, irq_handler_t handler) { (void)num; (void)handler; }
+__attribute__((weak)) void irq_clear(uint int_num) { (void)int_num; }
 
 uint8_t i2c_read_byte_raw(i2c_inst_t *i2c) {
     (void)i2c;
