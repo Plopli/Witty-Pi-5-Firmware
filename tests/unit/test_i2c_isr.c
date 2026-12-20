@@ -644,67 +644,45 @@ static void test_i2c0_timeout_preserves_cached_tmp112_and_aborts_rmw(void) {
     TEST_ASSERT_EQUAL_INT(PICO_ERROR_TIMEOUT, i2c_read_from_slave(RX8025_ADDRESS, 0x00, fake_i2c0_rx_bytes, 1));
 }
 
-static void test_upload_legacy_single_byte_and_multibyte_burst_writes(void) {
-    /* 1. Legacy 2-byte [0x43, b] STOP sequence builds full packet cleanly */
-    uint8_t legacy_pkt[64];
-    size_t legacy_len = build_filename_packet(legacy_pkt, sizeof(legacy_pkt), "a.wpi");
-    for (size_t i = 0; i < legacy_len; i++) {
-        simulate_i2c_write_reg(I2C_ADMIN_UPLOAD, legacy_pkt[i]);
-    }
-    TEST_ASSERT_FALSE(i2c_is_upload_active());
-    TEST_ASSERT_EQUAL_UINT(legacy_len, i2c_get_upload_buffer_len());
-    TEST_ASSERT_EQUAL_MEMORY(legacy_pkt, i2c_get_upload_buffer(), legacy_len);
-
-    /* 2. Multi-byte burst write [0x43, b0..bN] STOP across two burst chunks */
-    uint8_t burst_pkt[64];
-    size_t burst_len = build_filename_packet(burst_pkt, sizeof(burst_pkt), "burst.wpi");
-    size_t split = burst_len / 2;
-
-    /* First burst chunk (stays active because '>' has not been sent yet) */
+static void test_upload_coalesced_rx_fifo_writes_self_sync_without_injecting_0x43(void) {
+    /* 1. Starting from i2c_index == -1: drain [0x43, '<', 0x43, 'A', 0x43, '>'] in one pass
+     *    without intermediate I2C_SLAVE_FINISH events. Must append ONLY "<A>". */
+    const uint8_t tx_seq1[] = {I2C_ADMIN_UPLOAD, '<', I2C_ADMIN_UPLOAD, 'A', I2C_ADMIN_UPLOAD, '>'};
     mock_pico_set_in_isr(true);
-    mock_pico_i2c_push_rx_byte(I2C_ADMIN_UPLOAD);
-    captured_slave_handler(i2c1, I2C_SLAVE_RECEIVE);
-    for (size_t i = 0; i < split; i++) {
-        mock_pico_i2c_push_rx_byte(burst_pkt[i]);
+    for (size_t i = 0; i < sizeof(tx_seq1); i++) {
+        mock_pico_i2c_push_rx_byte(tx_seq1[i]);
         captured_slave_handler(i2c1, I2C_SLAVE_RECEIVE);
     }
     captured_slave_handler(i2c1, I2C_SLAVE_FINISH);
     mock_pico_set_in_isr(false);
+
+    TEST_ASSERT_FALSE(i2c_is_upload_active());
+    TEST_ASSERT_EQUAL_UINT(3, i2c_get_upload_buffer_len());
+    TEST_ASSERT_EQUAL_MEMORY("<A>", i2c_get_upload_buffer(), 3);
+
+    /* 2. Starting from i2c_index == 0x43 (consumed in prior IRQ): drain ['<', 0x43, 'B']
+     *    in one pass without intermediate I2C_SLAVE_FINISH. Must append ONLY "<B". */
+    mock_pico_set_in_isr(true);
+    mock_pico_i2c_push_rx_byte(I2C_ADMIN_UPLOAD);
+    captured_slave_handler(i2c1, I2C_SLAVE_RECEIVE);
+    mock_pico_set_in_isr(false);
+
+    const uint8_t tx_seq2[] = {'<', I2C_ADMIN_UPLOAD, 'B'};
+    mock_pico_set_in_isr(true);
+    for (size_t i = 0; i < sizeof(tx_seq2); i++) {
+        mock_pico_i2c_push_rx_byte(tx_seq2[i]);
+        captured_slave_handler(i2c1, I2C_SLAVE_RECEIVE);
+    }
+    captured_slave_handler(i2c1, I2C_SLAVE_FINISH);
+    mock_pico_set_in_isr(false);
+
     TEST_ASSERT_TRUE(i2c_is_upload_active());
-    TEST_ASSERT_EQUAL_UINT(split, i2c_get_upload_buffer_len());
+    TEST_ASSERT_EQUAL_UINT(2, i2c_get_upload_buffer_len());
+    TEST_ASSERT_EQUAL_MEMORY("<B", i2c_get_upload_buffer(), 2);
 
-    /* Second burst chunk completes frame with '>' and clears upload-active */
-    mock_pico_set_in_isr(true);
-    mock_pico_i2c_push_rx_byte(I2C_ADMIN_UPLOAD);
-    captured_slave_handler(i2c1, I2C_SLAVE_RECEIVE);
-    for (size_t i = split; i < burst_len; i++) {
-        mock_pico_i2c_push_rx_byte(burst_pkt[i]);
-        captured_slave_handler(i2c1, I2C_SLAVE_RECEIVE);
-    }
-    captured_slave_handler(i2c1, I2C_SLAVE_FINISH);
-    mock_pico_set_in_isr(false);
-    TEST_ASSERT_FALSE(i2c_is_upload_active());
-    TEST_ASSERT_EQUAL_UINT(burst_len, i2c_get_upload_buffer_len());
-    TEST_ASSERT_EQUAL_MEMORY(burst_pkt, i2c_get_upload_buffer(), burst_len);
-
-    /* Immediately following write to another register works cleanly (index was reset at STOP) */
+    /* 3. Immediately following write to another register targets that register cleanly */
     simulate_i2c_write_reg(I2C_ADMIN_DIR, DIRECTORY_SCHEDULE);
     TEST_ASSERT_EQUAL_UINT8(DIRECTORY_SCHEDULE, simulate_i2c_read_reg(I2C_ADMIN_DIR));
-
-    /* 3. Non-upload register still resets i2c_index after 1 data byte (extra byte becomes reg index) */
-    RESET_FAKE(conf_set);
-    mock_pico_set_in_isr(true);
-    mock_pico_i2c_push_rx_byte(I2C_CONF_POWER_CUT_DELAY);
-    captured_slave_handler(i2c1, I2C_SLAVE_RECEIVE);
-    mock_pico_i2c_push_rx_byte(0x11);
-    captured_slave_handler(i2c1, I2C_SLAVE_RECEIVE);
-    /* Next byte without STOP is interpreted as a new register index, NOT a second write */
-    mock_pico_i2c_push_rx_byte(0x22);
-    captured_slave_handler(i2c1, I2C_SLAVE_RECEIVE);
-    captured_slave_handler(i2c1, I2C_SLAVE_FINISH);
-    mock_pico_set_in_isr(false);
-    TEST_ASSERT_EQUAL_UINT(1, conf_set_fake.call_count);
-    TEST_ASSERT_EQUAL_UINT8(0x11, conf_set_fake.arg1_val);
 }
 
 int main(void) {
@@ -735,6 +713,6 @@ int main(void) {
     RUN_TEST(test_upload_frame_active_clears_on_buffer_overflow);
     RUN_TEST(test_rx8025_time_writes_schedule_coalesced_sync_not_sync_in_isr);
     RUN_TEST(test_i2c0_timeout_preserves_cached_tmp112_and_aborts_rmw);
-    RUN_TEST(test_upload_legacy_single_byte_and_multibyte_burst_writes);
+    RUN_TEST(test_upload_coalesced_rx_fifo_writes_self_sync_without_injecting_0x43);
     return UNITY_END();
 }

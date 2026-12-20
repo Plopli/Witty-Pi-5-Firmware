@@ -1160,12 +1160,13 @@ static void i2c_slave_handler(i2c_inst_t *i2c, i2c_slave_event_t event) {
                 }
             }
 			i2c_cached_index = i2c_index;
-			/* Keep i2c_index pinned to I2C_ADMIN_UPLOAD so multi-byte burst writes
-			 * [0x43, b0, b1, ..., bN] STOP append all payload bytes in one transaction;
-			 * I2C_SLAVE_FINISH resets i2c_index = -1 at STOP. */
-			if (i2c_index != I2C_ADMIN_UPLOAD) {
-				i2c_index = -1;
-			}
+			/* Reset i2c_index after every data byte (including I2C_ADMIN_UPLOAD 0x43):
+			 * RP2350's RX FIFO does not carry STOP/START delimiters in wp5_i2c_slave,
+			 * so resetting here ensures back-to-back [0x43, b1] STOP [0x43, b2] STOP
+			 * writes coalesced in the RX FIFO self-sync cleanly without injecting 0x43
+			 * into upload_buffer[]. (Future burst uploads should use a dedicated
+			 * register in 0x48..0x4F.) */
+			i2c_index = -1;
         }
         break;
     case I2C_SLAVE_REQUEST: // Master is requesting data from this slave device
