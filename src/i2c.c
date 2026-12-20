@@ -1160,7 +1160,12 @@ static void i2c_slave_handler(i2c_inst_t *i2c, i2c_slave_event_t event) {
                 }
             }
 			i2c_cached_index = i2c_index;
-			i2c_index = -1;
+			/* Keep i2c_index pinned to I2C_ADMIN_UPLOAD so multi-byte burst writes
+			 * [0x43, b0, b1, ..., bN] STOP append all payload bytes in one transaction;
+			 * I2C_SLAVE_FINISH resets i2c_index = -1 at STOP. */
+			if (i2c_index != I2C_ADMIN_UPLOAD) {
+				i2c_index = -1;
+			}
         }
         break;
     case I2C_SLAVE_REQUEST: // Master is requesting data from this slave device
