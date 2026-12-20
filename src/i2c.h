@@ -98,6 +98,8 @@
 
 #define I2C_CONF_VIN_HOT_STANDBY    55  // [0x37] HAT+ only: keep VIN DC/DC enabled in VUSB-first mode (0=off, 1=on); ignored by Mini
 #define I2C_CONF_VOLTAGE_CONFIRM_COUNT 56 // [0x38] Additional immediate voltage confirmations before shutdown or recovery (0..5)
+#define I2C_CONF_LOW_VOLTAGE_DEBOUNCE  57 // [0x39] Consecutive 1 s low-voltage polls before shutdown (0..60, 0=immediate)
+#define I2C_CONF_EARLY_POWER_CUT       58 // [0x3A] Early power cut in STATE_STOPPING when GP11 drops low (0=off, 1=on)
 
 #define I2C_CONF_LAST               63  // ------
 #define I2C_ADMIN_FIRST             64  // ------
@@ -117,7 +119,9 @@
 #define I2C_EXT_MAGIC               72  // [0x48] RO extended protocol magic (0xA5)
 #define I2C_EXT_CAPS                73  // [0x49] RO extended protocol capability bitmask
 #define I2C_EXT_PARAM               74  // [0x4A] RW extended protocol parameter (default 0)
-/* Reserved: 0x4B..0x4D for extended telemetry */
+#define I2C_EXT_STATUS_FLAGS        75  // [0x4B] RO extended status flags (b0=3v3, b1=wd_reboot, b2=vin_rec, b3=usb_msc)
+#define I2C_EXT_FAILOVER_COUNT      76  // [0x4C] RO saturating VUSB<->VIN failover count (persisted in POWMAN scratch[1])
+#define I2C_EXT_WATCHDOG_RESETS     77  // [0x4D] RO saturating missed-heartbeat reset count (persisted in POWMAN scratch[1])
 #define I2C_EXT_BURST_MAX           78  // [0x4E] RO max burst upload payload length (32)
 #define I2C_ADMIN_UPLOAD_BURST      79  // [0x4F] WO length-prefixed burst upload [0x4F, len, b0..b_{len-1}]
 
@@ -128,6 +132,11 @@
 #define WP5_CAP_TRANSFER_EXT        (1u << 1)  // 0x02: chunk resend, burst upload, transfer heartbeat
 #define WP5_CAP_TELEMETRY_EXT       (1u << 2)  // 0x04: status flags, counters, debounce, early cut
 #define WP5_UPLOAD_BURST_MAX        32u
+
+#define WP5_EXT_FLAG_RPI_3V3_PRESENT    (1u << 0)
+#define WP5_EXT_FLAG_HW_WATCHDOG_REBOOT (1u << 1)
+#define WP5_EXT_FLAG_VIN_RECOVERABLE    (1u << 2)
+#define WP5_EXT_FLAG_USB_MSC_MOUNTED    (1u << 3)
 
 
 /*

@@ -27,6 +27,9 @@
 #define SRC_TS_INT      2
 
 #define HIBERNATE_SCRATCH_CONTEXT 0
+#define HIBERNATE_SCRATCH_TELEMETRY 1
+#define HIBERNATE_TELEMETRY_MAGIC   0x5A0000u
+#define HIBERNATE_TELEMETRY_MAGIC_MASK 0xFF0000u
 #define HIBERNATE_CONTEXT_MAGIC         0xA55A0000u
 #define HIBERNATE_CONTEXT_MAGIC_MASK    0xFFFF0000
 #define HIBERNATE_CONTEXT_RTC_ALARM_TYPE_MASK   0x000000FFu
@@ -186,14 +189,25 @@ void hibernate_init(void) {
         rtc_restore_alarm_type_after_hibernate(rtc_alarm_type);
         bool vin_recoverable = hibernate_context_get_vin_recoverable(context);
         power_restore_vin_recoverable_after_hibernate(vin_recoverable);
+        uint32_t tel = powman_hw->scratch[HIBERNATE_SCRATCH_TELEMETRY];
+        if ((tel & HIBERNATE_TELEMETRY_MAGIC_MASK) == HIBERNATE_TELEMETRY_MAGIC) {
+            power_restore_telemetry_after_hibernate(
+                (uint8_t)((tel >> 8) & 0xFFu),
+                (uint8_t)(tel & 0xFFu)
+            );
+        } else {
+            power_restore_telemetry_after_hibernate(0, 0);
+        }
     } else {
         last_wakeup_flags = WAKEUP_SOURCE_RESET;
         resumed_dst_wakeup = false;
         rtc_restore_alarm_type_after_hibernate(ALARM_TYPE_NONE);
         power_restore_vin_recoverable_after_hibernate(false);
+        power_restore_telemetry_after_hibernate(0, 0);
     }
 
     powman_hw->scratch[HIBERNATE_SCRATCH_CONTEXT] = 0;
+    powman_hw->scratch[HIBERNATE_SCRATCH_TELEMETRY] = 0;
     
     wokeup_by = hibernate_decode_wokeup_by(last_wakeup_flags);
 
@@ -354,10 +368,15 @@ int hibernate_enter(void) {
     uint8_t rtc_alarm_type = rtc_get_alarm_type();
     bool vin_recoverable = power_is_vin_recoverable();
     powman_hw->scratch[HIBERNATE_SCRATCH_CONTEXT] = hibernate_make_context(rtc_alarm_type, vin_recoverable, next_timer_is_dst);
+    powman_hw->scratch[HIBERNATE_SCRATCH_TELEMETRY] =
+        HIBERNATE_TELEMETRY_MAGIC |
+        ((uint32_t)power_get_failover_count() << 8) |
+        (uint32_t)power_get_watchdog_reset_count();
 
     bool valid_state = powman_configure_wakeup_state(off_state, on_state);
     if (!valid_state) {
         powman_hw->scratch[HIBERNATE_SCRATCH_CONTEXT] = 0;
+        powman_hw->scratch[HIBERNATE_SCRATCH_TELEMETRY] = 0;
         return PICO_ERROR_INVALID_STATE;
     }
 
@@ -380,6 +399,7 @@ int hibernate_enter(void) {
         watchdog_enable(WP5_HW_WATCHDOG_TIMEOUT_MS, true);
         hibernating = false;
         powman_hw->scratch[HIBERNATE_SCRATCH_CONTEXT] = 0;
+        powman_hw->scratch[HIBERNATE_SCRATCH_TELEMETRY] = 0;
         hibernate_restore_i2c_bus();
         stdio_init_all();
         tud_connect();

@@ -160,4 +160,22 @@ bool power_is_restart_pending(void);
  */
 void power_process_task(void);
 
+/** Get cached GP11 (RPi 3.3V present) reading updated in thread context (safe for ISR). */
+bool power_get_cached_rpi_3v3_present(void);
+
+/** Latch whether this MCU boot was caused by the hardware watchdog. */
+void power_set_hw_watchdog_reboot(bool rebooted);
+
+/** Return whether this MCU boot was caused by the hardware watchdog. */
+bool power_was_hw_watchdog_reboot(void);
+
+/** Get saturating VUSB<->VIN failover count since cold reset. */
+uint8_t power_get_failover_count(void);
+
+/** Get saturating missed-heartbeat watchdog reset count since cold reset. */
+uint8_t power_get_watchdog_reset_count(void);
+
+/** Restore extended telemetry counters after POWMAN hibernation resume. */
+void power_restore_telemetry_after_hibernate(uint8_t failovers, uint8_t wd_resets);
+
 #endif

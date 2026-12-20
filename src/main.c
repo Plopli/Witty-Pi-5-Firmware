@@ -223,7 +223,9 @@ int main() {
     rtc_init(rtc_alarm_occuried_callback); // Initialize RTC
     dst_register_config_callbacks();
 
-    if (watchdog_caused_reboot()) {
+    bool wd_reboot = watchdog_caused_reboot();
+    power_set_hw_watchdog_reboot(wd_reboot);
+    if (wd_reboot) {
         debug_log("WARNING: MCU rebooted by hardware watchdog!\n");
     }
 

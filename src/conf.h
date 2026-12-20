@@ -64,6 +64,12 @@
 
 #define CONF_VIN_HOT_STANDBY    "VIN_HOT_STANDBY"   // HAT+ only: keep VIN DC/DC enabled in VUSB-first mode (0=off, 1=on); ignored by Mini
 
+#define CONF_LOW_VOLTAGE_DEBOUNCE "lowVoltageDebounce" // Consecutive 1 s low-voltage polls before shutdown (0..60)
+#define LOW_VOLTAGE_DEBOUNCE_DEFAULT 0u
+#define LOW_VOLTAGE_DEBOUNCE_MAX     60u
+
+#define CONF_EARLY_POWER_CUT    "earlyPowerCut"     // Early power cut in STATE_STOPPING when GP11 drops low (0=off, 1=on)
+
 #define CONF_MAX_KEY_LENGTH    32
 #define CONF_MAX_ITEMS         64
 

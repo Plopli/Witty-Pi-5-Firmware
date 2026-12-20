@@ -83,8 +83,10 @@ conf_obj_t default_config = {
 		{.key = CONF_SYS_CLOCK_MHZ, .value = 48},
         
         {.key = CONF_VIN_HOT_STANDBY, .value = 0},
+        {.key = CONF_LOW_VOLTAGE_DEBOUNCE, .value = LOW_VOLTAGE_DEBOUNCE_DEFAULT},
+        {.key = CONF_EARLY_POWER_CUT, .value = 0},
     },
-    .count = 41
+    .count = 43
 };
 
 static bool dirty = false;
@@ -167,6 +169,11 @@ static bool conf_sanitize(conf_obj_t *obj) {
         obj, CONF_VOLTAGE_CONFIRM_COUNT, 0,
         VOLTAGE_CONFIRM_COUNT_MAX, VOLTAGE_CONFIRM_COUNT_DEFAULT
     );
+    changed |= conf_sanitize_range_value(
+        obj, CONF_LOW_VOLTAGE_DEBOUNCE, 0,
+        LOW_VOLTAGE_DEBOUNCE_MAX, LOW_VOLTAGE_DEBOUNCE_DEFAULT
+    );
+    changed |= conf_sanitize_bool_value(obj, CONF_EARLY_POWER_CUT, 0);
 
     return changed;
 }

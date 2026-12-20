@@ -20,6 +20,7 @@
 #include "id_eeprom.h"
 #include "script.h"
 #include "file_admin.h"
+#include "usb_msc_device.h"
 #include "main.h"
 #include "product.h"
 #include "log.h"
@@ -92,6 +93,12 @@ static int default_i2c_read_ok(i2c_inst_t *i2c, uint8_t addr, uint8_t *dst, size
 
 FAKE_VALUE_FUNC(uint8_t, get_power_mode);
 FAKE_VALUE_FUNC(uint8_t, get_action_reason);
+FAKE_VALUE_FUNC(bool, power_get_cached_rpi_3v3_present);
+FAKE_VALUE_FUNC(bool, power_was_hw_watchdog_reboot);
+FAKE_VALUE_FUNC(bool, power_is_vin_recoverable);
+FAKE_VALUE_FUNC(uint8_t, power_get_failover_count);
+FAKE_VALUE_FUNC(uint8_t, power_get_watchdog_reset_count);
+FAKE_VALUE_FUNC(bool, is_usb_msc_device_mounted);
 FAKE_VOID_FUNC(reset_heatbeat_checking_timer);
 FAKE_VOID_FUNC(clear_system_up_timer);
 FAKE_VALUE_FUNC(bool, request_shutdown, bool, uint8_t);
@@ -193,6 +200,12 @@ void setUp(void) {
     RESET_FAKE(i2c_read_timeout_us);
     RESET_FAKE(get_power_mode);
     RESET_FAKE(get_action_reason);
+    RESET_FAKE(power_get_cached_rpi_3v3_present);
+    RESET_FAKE(power_was_hw_watchdog_reboot);
+    RESET_FAKE(power_is_vin_recoverable);
+    RESET_FAKE(power_get_failover_count);
+    RESET_FAKE(power_get_watchdog_reset_count);
+    RESET_FAKE(is_usb_msc_device_mounted);
     RESET_FAKE(reset_heatbeat_checking_timer);
     RESET_FAKE(clear_system_up_timer);
     RESET_FAKE(request_shutdown);
@@ -712,11 +725,11 @@ static void test_ext_magic_and_caps_are_read_only(void) {
     simulate_i2c_write_reg(I2C_EXT_MAGIC, 0x42);
     TEST_ASSERT_EQUAL_HEX8(WP5_EXT_MAGIC, simulate_i2c_read_reg(I2C_EXT_MAGIC));
 
-    TEST_ASSERT_EQUAL_HEX8(WP5_CAP_LOG_EXT | WP5_CAP_TRANSFER_EXT, simulate_i2c_read_reg(I2C_EXT_CAPS));
+    TEST_ASSERT_EQUAL_HEX8(WP5_CAP_LOG_EXT | WP5_CAP_TRANSFER_EXT | WP5_CAP_TELEMETRY_EXT, simulate_i2c_read_reg(I2C_EXT_CAPS));
     simulate_i2c_write_reg(I2C_EXT_CAPS, 0xFF);
-    TEST_ASSERT_EQUAL_HEX8(WP5_CAP_LOG_EXT | WP5_CAP_TRANSFER_EXT, simulate_i2c_read_reg(I2C_EXT_CAPS));
+    TEST_ASSERT_EQUAL_HEX8(WP5_CAP_LOG_EXT | WP5_CAP_TRANSFER_EXT | WP5_CAP_TELEMETRY_EXT, simulate_i2c_read_reg(I2C_EXT_CAPS));
 
-    for (uint8_t reg = 0x4B; reg <= 0x4D; reg++) {
+    for (uint8_t reg = I2C_EXT_STATUS_FLAGS; reg <= I2C_EXT_WATCHDOG_RESETS; reg++) {
         TEST_ASSERT_EQUAL_HEX8(0x00, simulate_i2c_read_reg(reg));
         simulate_i2c_write_reg(reg, 0xAB);
         TEST_ASSERT_EQUAL_HEX8(0x00, simulate_i2c_read_reg(reg));
@@ -874,6 +887,49 @@ static void test_transfer_registers_credit_throttled_implicit_heartbeat(void) {
     TEST_ASSERT_EQUAL_UINT(3, reset_heatbeat_checking_timer_fake.call_count);
 }
 
+static void test_ext_telemetry_registers_and_new_conf_validation(void) {
+    /* Status flags reflect all 4 bits */
+    power_get_cached_rpi_3v3_present_fake.return_val = true;
+    power_was_hw_watchdog_reboot_fake.return_val = false;
+    power_is_vin_recoverable_fake.return_val = true;
+    is_usb_msc_device_mounted_fake.return_val = false;
+    TEST_ASSERT_EQUAL_HEX8(WP5_EXT_FLAG_RPI_3V3_PRESENT | WP5_EXT_FLAG_VIN_RECOVERABLE,
+                           simulate_i2c_read_reg(I2C_EXT_STATUS_FLAGS));
+
+    power_was_hw_watchdog_reboot_fake.return_val = true;
+    is_usb_msc_device_mounted_fake.return_val = true;
+    TEST_ASSERT_EQUAL_HEX8(0x0F, simulate_i2c_read_reg(I2C_EXT_STATUS_FLAGS));
+
+    /* Failover & watchdog reset counters are RO */
+    power_get_failover_count_fake.return_val = 7;
+    power_get_watchdog_reset_count_fake.return_val = 3;
+    TEST_ASSERT_EQUAL_UINT8(7, simulate_i2c_read_reg(I2C_EXT_FAILOVER_COUNT));
+    TEST_ASSERT_EQUAL_UINT8(3, simulate_i2c_read_reg(I2C_EXT_WATCHDOG_RESETS));
+    simulate_i2c_write_reg(I2C_EXT_FAILOVER_COUNT, 99);
+    simulate_i2c_write_reg(I2C_EXT_WATCHDOG_RESETS, 99);
+    TEST_ASSERT_EQUAL_UINT8(7, simulate_i2c_read_reg(I2C_EXT_FAILOVER_COUNT));
+    TEST_ASSERT_EQUAL_UINT8(3, simulate_i2c_read_reg(I2C_EXT_WATCHDOG_RESETS));
+
+    /* CONF_LOW_VOLTAGE_DEBOUNCE (0x39): 0..60 valid, >60 rejected */
+    RESET_FAKE(conf_set);
+    simulate_i2c_write_reg(I2C_CONF_LOW_VOLTAGE_DEBOUNCE, 60);
+    TEST_ASSERT_EQUAL_UINT(1, conf_set_fake.call_count);
+    TEST_ASSERT_EQUAL_STRING(CONF_LOW_VOLTAGE_DEBOUNCE, conf_set_fake.arg0_val);
+    TEST_ASSERT_EQUAL_UINT8(60, conf_set_fake.arg1_val);
+
+    simulate_i2c_write_reg(I2C_CONF_LOW_VOLTAGE_DEBOUNCE, 61);
+    TEST_ASSERT_EQUAL_UINT(1, conf_set_fake.call_count);
+
+    /* CONF_EARLY_POWER_CUT (0x3A): 0..1 valid, >=2 rejected */
+    simulate_i2c_write_reg(I2C_CONF_EARLY_POWER_CUT, 1);
+    TEST_ASSERT_EQUAL_UINT(2, conf_set_fake.call_count);
+    TEST_ASSERT_EQUAL_STRING(CONF_EARLY_POWER_CUT, conf_set_fake.arg0_val);
+    TEST_ASSERT_EQUAL_UINT8(1, conf_set_fake.arg1_val);
+
+    simulate_i2c_write_reg(I2C_CONF_EARLY_POWER_CUT, 2);
+    TEST_ASSERT_EQUAL_UINT(2, conf_set_fake.call_count);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_i2c_slave_request_in_isr_uses_busy_wait_not_sleep);
@@ -909,5 +965,6 @@ int main(void) {
     RUN_TEST(test_log_ext_admin_commands_dispatch);
     RUN_TEST(test_burst_upload_self_syncs_and_rejects_invalid_lengths);
     RUN_TEST(test_transfer_registers_credit_throttled_implicit_heartbeat);
+    RUN_TEST(test_ext_telemetry_registers_and_new_conf_validation);
     return UNITY_END();
 }

@@ -26,6 +26,7 @@
 #define MIN_VIN_MV          5000
 
 #define MAX_POWER_LOW_COUNTER   0
+#define EARLY_POWER_CUT_LOW_TICKS_REQUIRED 2u
 
 #define DCDC_ON_DELAY_US    10000
 
@@ -62,6 +63,41 @@ uint8_t power_mode = POWER_MODE_NONE;
 bool vin_recoverable = false;
 
 uint8_t action_reason = 0;
+
+static volatile bool cached_rpi_3v3_present = false;
+static volatile bool hw_watchdog_reboot = false;
+static volatile uint8_t failover_count = 0;
+static volatile uint8_t watchdog_reset_count = 0;
+static uint8_t early_power_cut_low_ticks = 0;
+
+static uint8_t power_low_voltage_required_ticks(void) {
+    uint8_t debounce = conf_get(CONF_LOW_VOLTAGE_DEBOUNCE);
+    if (debounce > LOW_VOLTAGE_DEBOUNCE_MAX) {
+        debounce = LOW_VOLTAGE_DEBOUNCE_MAX;
+    }
+    return (debounce == 0) ? 1u : debounce;
+}
+
+static void power_set_mode(uint8_t new_mode) {
+    uint8_t old_mode = power_mode;
+    if ((old_mode == POWER_MODE_VUSB && new_mode == POWER_MODE_VIN) ||
+        (old_mode == POWER_MODE_VIN && new_mode == POWER_MODE_VUSB)) {
+        if (failover_count < 255u) {
+            failover_count++;
+        }
+    }
+    power_mode = new_mode;
+}
+
+static void power_refresh_rpi_3v3_cache(void) {
+    cached_rpi_3v3_present = is_rpi_3V3_on();
+}
+
+static void power_execute_power_off(void) {
+    control_led(false, 0);
+    debug_log("Cut Raspberry Pi's power.\n");
+    power_control_pi_power(false);
+}
 
 
 /**
@@ -204,7 +240,7 @@ static bool power_control_pi_power_on_mini(uint8_t source) {
         power_update_dcdc_for_vusb_mode();
 
         gpio_put(GPIO_PI_POWER_CTRL, true);
-        power_mode = POWER_MODE_VUSB;
+        power_set_mode(POWER_MODE_VUSB);
         current_rpi_state = STATE_STARTING;
         reset_heatbeat_checking_timer();
 
@@ -239,7 +275,7 @@ static bool power_control_pi_power_on_mini(uint8_t source) {
         }
 
         gpio_put(GPIO_PI_POWER_CTRL, true);
-        power_mode = POWER_MODE_VIN;
+        power_set_mode(POWER_MODE_VIN);
         current_rpi_state = STATE_STARTING;
         reset_heatbeat_checking_timer();
 
@@ -349,10 +385,12 @@ void power_init(void) {
 	power_cycle_restart_due = false;
 	heartbeat_check_due = false;
 	power_off_due = false;
+	early_power_cut_low_ticks = 0;
 
 	gpio_init(GPIO_PI_HAS_3V3);
 	gpio_set_dir(GPIO_PI_HAS_3V3, GPIO_IN);
 	gpio_set_input_enabled(GPIO_PI_HAS_3V3, false); // Disable by default due to RP2350-E9
+	power_refresh_rpi_3v3_cache();
 
     gpio_init(GPIO_DCDC_ENABLE);
     gpio_set_dir(GPIO_DCDC_ENABLE, GPIO_OUT);
@@ -394,9 +432,10 @@ bool power_control_pi_power(bool on) {
             if (vusb >= MIN_VUSB_MV) {  // Vusb is high enough
                 power_update_dcdc_for_vusb_mode();
                 gpio_put(GPIO_PI_POWER_CTRL, true);
-                power_mode = POWER_MODE_VUSB;
+                power_set_mode(POWER_MODE_VUSB);
                 current_rpi_state = STATE_STARTING;
                 reset_heatbeat_checking_timer();
+                power_refresh_rpi_3v3_cache();
                 debug_log("Raspberry Pi is powered by Vusb (%dmV).\n", vusb);
                 return true;
             } else {  // Vusb is too low
@@ -406,8 +445,9 @@ bool power_control_pi_power(bool on) {
                     gpio_put(GPIO_PI_POWER_CTRL, true);
                     current_rpi_state = STATE_STARTING;
                     debug_log("Raspberry Pi is powered by Vin (%dmV).\n", vin);
-					power_mode = POWER_MODE_VIN;
+					power_set_mode(POWER_MODE_VIN);
                     reset_heatbeat_checking_timer();
+                    power_refresh_rpi_3v3_cache();
                     return true;
     
                 } else {    // Vin is also too low
@@ -422,18 +462,20 @@ bool power_control_pi_power(bool on) {
 			uint16_t vin = get_vin_mv();
 			if (vin >= MIN_VIN_MV) {    // Vin is high enough
 				gpio_put(GPIO_PI_POWER_CTRL, true);
-				power_mode = POWER_MODE_VIN;
+				power_set_mode(POWER_MODE_VIN);
 				current_rpi_state = STATE_STARTING;
 				reset_heatbeat_checking_timer();
+				power_refresh_rpi_3v3_cache();
 				debug_log("Raspberry Pi is powered by Vin (%dmV).\n", vin);
 				return true;
 			} else {	// Vin is too low
 				uint16_t vusb = get_vusb_mv();
 				if (vusb >= MIN_VUSB_MV) {  // Vusb is high enough
 					gpio_put(GPIO_PI_POWER_CTRL, true);
-					power_mode = POWER_MODE_VUSB;
+					power_set_mode(POWER_MODE_VUSB);
 					current_rpi_state = STATE_STARTING;
 					reset_heatbeat_checking_timer();
+					power_refresh_rpi_3v3_cache();
 					debug_log("Raspberry Pi is powered by Vusb (%dmV).\n", vusb);
 					return true;
 				} else {	// Vusb is also too low
@@ -458,6 +500,8 @@ bool power_control_pi_power(bool on) {
 		gpio_put(GPIO_DCDC_ENABLE, power_get_valid_source_priority() == POWER_SOURCE_PRIORITY_VIN);
 		power_mode = POWER_MODE_NONE;
         current_rpi_state = STATE_OFF;
+        early_power_cut_low_ticks = 0;
+        power_refresh_rpi_3v3_cache();
         debug_log("Switch to OFF state.\n");
         schedule_rpi_off_intermittent_task();
         if (power_cut_callback) {
@@ -592,12 +636,17 @@ bool request_shutdown(bool restart, uint8_t reason) {
             hibernate_request_forced_entry();
         }
 
+        if (reason == ACTION_REASON_MISSED_HEARTBEAT && watchdog_reset_count < 255u) {
+            watchdog_reset_count++;
+        }
+
         action_reason = (action_reason & 0xF0) | (reason & 0xF);  // Set action reason
         
 		request_rpi_shutdown(true);
 		control_led(true, 0);
         debug_log("Switch to STOPPING state.\n");
         current_rpi_state = STATE_STOPPING;
+        early_power_cut_low_ticks = 0;
         power_cut_callback = restart ? restart_after_power_cut : NULL;
 		uint64_t delay = (uint64_t)conf_get(CONF_POWER_CUT_DELAY) * 1000000;
 		power_off_due = false;
@@ -657,7 +706,7 @@ static int power_source_polling_mini(uint8_t source) {
          * Do not try to infer the source from VIN/VUSB voltage levels.
          */
         power_update_dcdc_for_vusb_mode();
-        power_mode = POWER_MODE_VUSB;
+        power_set_mode(POWER_MODE_VUSB);
         power_low_counter = 0;
         return POWERED_BY_VUSB_NO_ACTION;
     }
@@ -666,7 +715,7 @@ static int power_source_polling_mini(uint8_t source) {
 
         power_ensure_dcdc_enabled();
 
-        power_mode = POWER_MODE_VIN;
+        power_set_mode(POWER_MODE_VIN);
 
         uint16_t vin = get_vin_mv();
         uint16_t vlow = conf_get(CONF_LOW_VOLTAGE) * 100;
@@ -683,7 +732,7 @@ static int power_source_polling_mini(uint8_t source) {
 
         power_low_counter++;
 
-        if (power_low_counter > MAX_POWER_LOW_COUNTER) {
+        if (power_low_counter >= power_low_voltage_required_ticks()) {
             if (!power_confirm_vin_threshold(vlow, true)) {
                 power_low_counter = 0;
                 return POWER_LOW_PENDING;
@@ -710,8 +759,35 @@ static int power_source_polling_mini(uint8_t source) {
 int power_source_polling(void) {
     
 	uint8_t priority = power_get_valid_source_priority();
+	bool rpi_3v3 = is_rpi_3V3_on();
+	cached_rpi_3v3_present = rpi_3v3;
 	
 	if (gpio_get(GPIO_PI_POWER_CTRL) == true) {     // Raspberry Pi is powered
+
+        if (current_rpi_state == STATE_STOPPING && conf_get(CONF_EARLY_POWER_CUT) == 1) {
+            if (!rpi_3v3) {
+                early_power_cut_low_ticks++;
+                if (early_power_cut_low_ticks >= EARLY_POWER_CUT_LOW_TICKS_REQUIRED) {
+                    early_power_cut_low_ticks = 0;
+                    uint32_t irq_state = save_and_disable_interrupts();
+                    alarm_id_t pending_off = power_off_alarm_id;
+                    power_off_alarm_id = -1;
+                    power_off_due = false;
+                    restore_interrupts(irq_state);
+                    if (pending_off >= 0) {
+                        cancel_alarm(pending_off);
+                    }
+                    debug_log("Early power cut: RPi 3.3V stayed low for %u ticks.\n",
+                              EARLY_POWER_CUT_LOW_TICKS_REQUIRED);
+                    power_execute_power_off();
+                    return PI_NOT_POWERED;
+                }
+            } else {
+                early_power_cut_low_ticks = 0;
+            }
+        } else {
+            early_power_cut_low_ticks = 0;
+        }
 
 #if WP5_PRODUCT == PRODUCT_WITTY_PI_5_MINI
         return power_source_polling_mini(priority);
@@ -722,7 +798,7 @@ int power_source_polling(void) {
 			
             if (vusb >= MIN_VUSB_MV) {  // Vusb is high enough
                 power_update_dcdc_for_vusb_mode();
-                power_mode = POWER_MODE_VUSB;
+                power_set_mode(POWER_MODE_VUSB);
                 power_low_counter = 0;
                 return POWERED_BY_VUSB_NO_ACTION;
                 
@@ -731,7 +807,7 @@ int power_source_polling(void) {
                 uint16_t vlow = conf_get(CONF_LOW_VOLTAGE) * 100;
                 if (vin >= MIN_VIN_MV) {    // Vin is high enough
                     power_ensure_dcdc_enabled();
-					power_mode = POWER_MODE_VIN;
+					power_set_mode(POWER_MODE_VIN);
 					if (vlow == 0 || vin >= vlow) {
                         power_low_counter = 0;
                         return POWERED_BY_VIN_NO_ACTION;
@@ -743,7 +819,7 @@ int power_source_polling(void) {
                     return POWERED_BY_VIN_NO_ACTION;
                 }
                 power_low_counter ++;
-                if (power_low_counter > MAX_POWER_LOW_COUNTER) {
+                if (power_low_counter >= power_low_voltage_required_ticks()) {
                     if (!power_confirm_vusb_first_low(vlow)) {
                         power_low_counter = 0;
                         return POWER_LOW_PENDING;
@@ -763,7 +839,7 @@ int power_source_polling(void) {
 			uint16_t vusb = get_vusb_mv();
 			
 			if (vin >= MIN_VIN_MV || vusb < MIN_VUSB_MV) {    // Vin is high enough, or Vusb is too low
-				power_mode = POWER_MODE_VIN;
+				power_set_mode(POWER_MODE_VIN);
 				uint16_t vlow = conf_get(CONF_LOW_VOLTAGE) * 100;
 				if (vlow == 0 || vin >= vlow) {
 				    power_low_counter = 0;
@@ -774,7 +850,7 @@ int power_source_polling(void) {
 				        return POWERED_BY_VIN_NO_ACTION;
 				    }
 				    power_low_counter ++;
-				    if (power_low_counter > MAX_POWER_LOW_COUNTER) {
+				    if (power_low_counter >= power_low_voltage_required_ticks()) {
                         if (!power_confirm_vin_first_low(vlow)) {
                             power_low_counter = 0;
                             return POWER_LOW_PENDING;
@@ -787,7 +863,7 @@ int power_source_polling(void) {
 				    return POWER_LOW_PENDING;
 				}
 			} else {	// Vin is not high enough and Vusb is high enough
-			    power_mode = POWER_MODE_VUSB;
+			    power_set_mode(POWER_MODE_VUSB);
 			    power_low_counter = 0;
 			    return POWERED_BY_VUSB_NO_ACTION;
 			}
@@ -795,6 +871,7 @@ int power_source_polling(void) {
 #endif
 	} else {    // Raspberry Pi is not powered
 		power_mode = POWER_MODE_NONE;
+		early_power_cut_low_ticks = 0;
 		
 		if (!power_is_restart_pending() &&
 		    can_vin_turn_on_rpi() &&
@@ -937,9 +1014,7 @@ void power_process_task(void) {
     }
 
     if (off_due) {
-        control_led(false, 0);
-        debug_log("Cut Raspberry Pi's power.\n");
-        power_control_pi_power(false);
+        power_execute_power_off();
 
         /* Handle immediate alarm-pool-full fallback triggered by restart_after_power_cut(). */
         irq_state = save_and_disable_interrupts();
@@ -958,4 +1033,29 @@ void power_process_task(void) {
             request_startup(ACTION_REASON_REBOOT);
         }
     }
+}
+
+bool power_get_cached_rpi_3v3_present(void) {
+    return cached_rpi_3v3_present;
+}
+
+void power_set_hw_watchdog_reboot(bool rebooted) {
+    hw_watchdog_reboot = rebooted;
+}
+
+bool power_was_hw_watchdog_reboot(void) {
+    return hw_watchdog_reboot;
+}
+
+uint8_t power_get_failover_count(void) {
+    return failover_count;
+}
+
+uint8_t power_get_watchdog_reset_count(void) {
+    return watchdog_reset_count;
+}
+
+void power_restore_telemetry_after_hibernate(uint8_t failovers, uint8_t wd_resets) {
+    failover_count = failovers;
+    watchdog_reset_count = wd_resets;
 }

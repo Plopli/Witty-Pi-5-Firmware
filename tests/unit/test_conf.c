@@ -317,6 +317,48 @@ static void test_process_conf_task_defers_flush_while_upload_active(void) {
     TEST_ASSERT_TRUE(f_open_fake.call_count > 0);
 }
 
+static void test_ext_power_conf_defaults_roundtrip_and_sanitize(void) {
+    f_stat_fake.custom_fake = NULL;
+    f_stat_fake.return_val = FR_NO_PATH;
+    mock_file_content = NULL;
+    conf_init();
+
+    TEST_ASSERT_TRUE(conf_contains(&config, CONF_LOW_VOLTAGE_DEBOUNCE));
+    TEST_ASSERT_TRUE(conf_contains(&config, CONF_EARLY_POWER_CUT));
+    TEST_ASSERT_EQUAL_UINT8(0, conf_get(CONF_LOW_VOLTAGE_DEBOUNCE));
+    TEST_ASSERT_EQUAL_UINT8(0, conf_get(CONF_EARLY_POWER_CUT));
+
+    conf_set(CONF_LOW_VOLTAGE_DEBOUNCE, 15);
+    conf_set(CONF_EARLY_POWER_CUT, 1);
+
+    char buf[CONF_MAX_KEY_LENGTH * CONF_MAX_ITEMS + CONF_MAX_ITEMS + 32];
+    int len = conf_serialize(&config, buf, (uint16_t)sizeof(buf));
+    TEST_ASSERT_TRUE(len > 0);
+    TEST_ASSERT_NOT_NULL(strstr(buf, "\"lowVoltageDebounce\":15"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "\"earlyPowerCut\":1"));
+
+    conf_obj_t parsed = {0};
+    TEST_ASSERT_TRUE(conf_parse(buf, &parsed));
+    TEST_ASSERT_EQUAL_UINT8(43, parsed.count);
+
+    /* Sanitize out-of-range values from disk back to 0 (start from clean RAM) */
+    f_stat_fake.custom_fake = NULL;
+    f_stat_fake.return_val = FR_NO_PATH;
+    mock_file_content = NULL;
+    conf_init();
+
+    const char *bad_json = "{\n\"lowVoltageDebounce\":61,\n\"earlyPowerCut\":2\n}";
+    mock_file_content = bad_json;
+    mock_file_size = (UINT)strlen(bad_json);
+    fake_stat_fdate = 4;
+    fake_stat_ftime = 5;
+    f_stat_fake.custom_fake = fake_f_stat_cb;
+
+    conf_sync();
+    TEST_ASSERT_EQUAL_UINT8(0, conf_get(CONF_LOW_VOLTAGE_DEBOUNCE));
+    TEST_ASSERT_EQUAL_UINT8(0, conf_get(CONF_EARLY_POWER_CUT));
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_conf_serialize_exact_boundary_sweep_has_no_overflow);
@@ -328,5 +370,6 @@ int main(void) {
     RUN_TEST(test_conf_remove_shifts_callbacks_with_items);
     RUN_TEST(test_conf_parse_rejects_empty_non_digit_and_overflow_values);
     RUN_TEST(test_process_conf_task_defers_flush_while_upload_active);
+    RUN_TEST(test_ext_power_conf_defaults_roundtrip_and_sanitize);
     return UNITY_END();
 }

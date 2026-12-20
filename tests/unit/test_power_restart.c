@@ -33,6 +33,7 @@ DEFINE_FFF_GLOBALS;
 
 extern int64_t rpi_off_intermittent_task_callback(alarm_id_t id, void *user_data);
 extern void schedule_rpi_off_intermittent_task(void);
+extern int power_low_counter;
 
 /* --- Fakes for external modules linked with src/power.c and src/hibernate.c --- */
 
@@ -86,6 +87,8 @@ static uint8_t fake_voltage_confirm_count;
 static uint8_t fake_pulse_interval;
 static uint8_t fake_vin_hot_standby;
 static uint8_t fake_watchdog;
+static uint8_t fake_low_voltage_debounce;
+static uint8_t fake_early_power_cut;
 
 uint8_t conf_get(const char *key) {
     if (strcmp(key, CONF_PS_PRIORITY) == 0) return fake_ps_priority;
@@ -96,6 +99,8 @@ uint8_t conf_get(const char *key) {
     if (strcmp(key, CONF_PULSE_INTERVAL) == 0) return fake_pulse_interval;
     if (strcmp(key, CONF_VIN_HOT_STANDBY) == 0) return fake_vin_hot_standby;
     if (strcmp(key, CONF_WATCHDOG) == 0) return fake_watchdog;
+    if (strcmp(key, CONF_LOW_VOLTAGE_DEBOUNCE) == 0) return fake_low_voltage_debounce;
+    if (strcmp(key, CONF_EARLY_POWER_CUT) == 0) return fake_early_power_cut;
     return 0;
 }
 
@@ -155,6 +160,10 @@ void setUp(void) {
     fake_pulse_interval = 10;
     fake_vin_hot_standby = 0;
     fake_watchdog = 0;
+    fake_low_voltage_debounce = 0;
+    fake_early_power_cut = 0;
+    power_restore_telemetry_after_hibernate(0, 0);
+    power_set_hw_watchdog_reboot(false);
 
     get_vusb_mv_fake.return_val = 5000;
     get_vin_mv_fake.return_val = 12000;
@@ -483,6 +492,150 @@ static void test_zero_pulse_interval_clamps_to_one_second(void) {
     TEST_ASSERT_EQUAL_UINT(0, control_led_fake.call_count);
 }
 
+static void test_failover_and_watchdog_counters_saturate_and_persist_in_scratch1(void) {
+    /* Initial boot from POWER_MODE_NONE must NOT increment failover_count */
+    fake_ps_priority = POWER_SOURCE_PRIORITY_VUSB;
+    get_vusb_mv_fake.return_val = 5000;
+    get_vin_mv_fake.return_val = 12000;
+    TEST_ASSERT_TRUE(power_control_pi_power(true));
+    TEST_ASSERT_EQUAL_UINT8(POWER_MODE_VUSB, get_power_mode());
+    TEST_ASSERT_EQUAL_UINT8(0, power_get_failover_count());
+
+    /* VUSB -> VIN transition increments failover_count */
+    get_vusb_mv_fake.return_val = 0;
+    get_vin_mv_fake.return_val = 12000;
+    (void)power_source_polling();
+    TEST_ASSERT_EQUAL_UINT8(POWER_MODE_VIN, get_power_mode());
+    TEST_ASSERT_EQUAL_UINT8(1, power_get_failover_count());
+
+    /* VIN -> VUSB transition increments again */
+    get_vusb_mv_fake.return_val = 5000;
+    (void)power_source_polling();
+    TEST_ASSERT_EQUAL_UINT8(POWER_MODE_VUSB, get_power_mode());
+    TEST_ASSERT_EQUAL_UINT8(2, power_get_failover_count());
+
+    /* Saturation at 255 */
+    power_restore_telemetry_after_hibernate(255, 254);
+    get_vusb_mv_fake.return_val = 0;
+    (void)power_source_polling();
+    TEST_ASSERT_EQUAL_UINT8(255, power_get_failover_count());
+
+    /* Watchdog reset counter increments on ACTION_REASON_MISSED_HEARTBEAT and saturates */
+    current_rpi_state = STATE_ON;
+    TEST_ASSERT_TRUE(request_shutdown(true, ACTION_REASON_MISSED_HEARTBEAT));
+    TEST_ASSERT_EQUAL_UINT8(255, power_get_watchdog_reset_count());
+    current_rpi_state = STATE_ON;
+    TEST_ASSERT_TRUE(request_shutdown(true, ACTION_REASON_MISSED_HEARTBEAT));
+    TEST_ASSERT_EQUAL_UINT8(255, power_get_watchdog_reset_count());
+
+    /* Save across hibernate_enter() -> powman_hw->scratch[1] -> hibernate_init() */
+    power_restore_telemetry_after_hibernate(12, 34);
+    current_rpi_state = STATE_OFF;
+    mock_pico_set_gpio_state(13, false); /* GPIO_PI_POWER_CTRL */
+    set_active_low_wake_lines_idle();
+    mock_pico_set_powman_configure_valid(true);
+    mock_pico_set_powman_set_power_state_rc(PICO_ERROR_GENERIC);
+    TEST_ASSERT_EQUAL_INT(PICO_ERROR_GENERIC, hibernate_enter());
+    /* Failed entry clears scratch[1] */
+    TEST_ASSERT_EQUAL_HEX32(0u, powman_hw->scratch[1]);
+
+    /* Valid hibernation resume restores counters from scratch[1] */
+    powman_hw->scratch[0] = 0xA55A0000u;
+    powman_hw->scratch[1] = 0x5A0000u | (12u << 8) | 34u;
+    power_restore_telemetry_after_hibernate(0, 0);
+    hibernate_init();
+    TEST_ASSERT_EQUAL_UINT8(12, power_get_failover_count());
+    TEST_ASSERT_EQUAL_UINT8(34, power_get_watchdog_reset_count());
+
+    /* Cold reset (invalid scratch[0]) resets counters to 0 */
+    powman_hw->scratch[0] = 0;
+    powman_hw->scratch[1] = 0x5A0000u | (12u << 8) | 34u;
+    hibernate_init();
+    TEST_ASSERT_EQUAL_UINT8(0, power_get_failover_count());
+    TEST_ASSERT_EQUAL_UINT8(0, power_get_watchdog_reset_count());
+}
+
+static void test_low_voltage_debounce_zero_vs_multi_tick(void) {
+    fake_ps_priority = POWER_SOURCE_PRIORITY_VIN;
+    fake_low_voltage = 100; /* 10.0 V */
+    fake_voltage_confirm_count = 0;
+    get_vusb_mv_fake.return_val = 0;
+    get_vin_mv_fake.return_val = 9000;
+    mock_pico_set_gpio_state(13, true); /* GPIO_PI_POWER_CTRL */
+    current_rpi_state = STATE_ON;
+
+    /* debounce = 0 -> immediate shutdown on first low tick */
+    fake_low_voltage_debounce = 0;
+    TEST_ASSERT_EQUAL_INT(POWER_LOW_SHUTDOWN, power_source_polling());
+
+    /* debounce = 3 -> ignores 2 low ticks, resets on recovery, shuts down on 3 consecutive */
+    current_rpi_state = STATE_ON;
+    power_low_counter = 0;
+    fake_low_voltage_debounce = 3;
+    TEST_ASSERT_EQUAL_INT(POWER_LOW_PENDING, power_source_polling());
+    TEST_ASSERT_EQUAL_INT(POWER_LOW_PENDING, power_source_polling());
+    /* Recover for 1 tick -> resets counter */
+    get_vin_mv_fake.return_val = 12000;
+    TEST_ASSERT_EQUAL_INT(POWERED_BY_VIN_NO_ACTION, power_source_polling());
+    /* Now 3 consecutive low ticks required */
+    get_vin_mv_fake.return_val = 9000;
+    TEST_ASSERT_EQUAL_INT(POWER_LOW_PENDING, power_source_polling());
+    TEST_ASSERT_EQUAL_INT(POWER_LOW_PENDING, power_source_polling());
+    TEST_ASSERT_EQUAL_INT(POWER_LOW_SHUTDOWN, power_source_polling());
+}
+
+static void test_early_power_cut_debounce_and_reboot_preservation(void) {
+    fake_ps_priority = POWER_SOURCE_PRIORITY_VUSB;
+    fake_power_cut_delay = 15;
+    get_vusb_mv_fake.return_val = 5000;
+    mock_pico_set_gpio_state(13, true); /* GPIO_PI_POWER_CTRL */
+    mock_pico_set_gpio_state(11, true); /* GPIO_PI_HAS_3V3 */
+    current_rpi_state = STATE_ON;
+
+    /* earlyPowerCut = 0 -> stays powered even when GP11 is low */
+    fake_early_power_cut = 0;
+    TEST_ASSERT_TRUE(request_shutdown(true, ACTION_REASON_EXTERNAL_REBOOT));
+    mock_pico_set_gpio_state(11, false);
+    TEST_ASSERT_EQUAL_INT(POWERED_BY_VUSB_NO_ACTION, power_source_polling());
+    TEST_ASSERT_EQUAL_INT(POWERED_BY_VUSB_NO_ACTION, power_source_polling());
+    TEST_ASSERT_EQUAL_UINT8(STATE_STOPPING, current_rpi_state);
+
+    /* earlyPowerCut = 1 -> ignores 1 low tick, resets on HIGH, cuts early after 2 consecutive LOW */
+    fake_early_power_cut = 1;
+    mock_pico_set_gpio_state(11, false);
+    TEST_ASSERT_EQUAL_INT(POWERED_BY_VUSB_NO_ACTION, power_source_polling());
+    TEST_ASSERT_EQUAL_UINT8(STATE_STOPPING, current_rpi_state);
+
+    mock_pico_set_gpio_state(11, true); /* glitch recovery */
+    TEST_ASSERT_EQUAL_INT(POWERED_BY_VUSB_NO_ACTION, power_source_polling());
+    TEST_ASSERT_EQUAL_UINT8(STATE_STOPPING, current_rpi_state);
+
+    mock_pico_set_gpio_state(11, false);
+    TEST_ASSERT_EQUAL_INT(POWERED_BY_VUSB_NO_ACTION, power_source_polling());
+    TEST_ASSERT_EQUAL_UINT8(STATE_STOPPING, current_rpi_state);
+    TEST_ASSERT_EQUAL_INT(PI_NOT_POWERED, power_source_polling());
+    TEST_ASSERT_EQUAL_UINT8(STATE_OFF, current_rpi_state);
+    /* Reboot restart_after_power_cut() callback must still have been preserved! */
+    TEST_ASSERT_TRUE(power_is_restart_pending());
+
+    /* earlyPowerCut = 1 with GP11 staying HIGH obeys CONF_POWER_CUT_DELAY */
+    mock_pico_reset();
+    fake_power_cut_delay = 2;
+    fake_early_power_cut = 1;
+    mock_pico_set_gpio_state(13, true); /* GPIO_PI_POWER_CTRL */
+    mock_pico_set_gpio_state(11, true); /* GPIO_PI_HAS_3V3 */
+    current_rpi_state = STATE_ON;
+    TEST_ASSERT_TRUE(request_shutdown(false, ACTION_REASON_EXTERNAL_SHUTDOWN));
+    TEST_ASSERT_EQUAL_INT(POWERED_BY_VUSB_NO_ACTION, power_source_polling());
+    TEST_ASSERT_EQUAL_UINT8(STATE_STOPPING, current_rpi_state);
+    mock_pico_advance_time_us(1999000ULL);
+    power_process_task();
+    TEST_ASSERT_EQUAL_UINT8(STATE_STOPPING, current_rpi_state);
+    mock_pico_advance_time_us(1000ULL);
+    power_process_task();
+    TEST_ASSERT_EQUAL_UINT8(STATE_OFF, current_rpi_state);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_dcdc_enable_in_isr_does_not_sleep);
@@ -501,5 +654,8 @@ int main(void) {
     RUN_TEST(test_hibernate_restores_stdio_and_usb_when_set_power_state_fails);
     RUN_TEST(test_hibernate_disables_watchdog_only_after_validation_and_re_enables_on_failure);
     RUN_TEST(test_zero_pulse_interval_clamps_to_one_second);
+    RUN_TEST(test_failover_and_watchdog_counters_saturate_and_persist_in_scratch1);
+    RUN_TEST(test_low_voltage_debounce_zero_vs_multi_tick);
+    RUN_TEST(test_early_power_cut_debounce_and_reboot_preservation);
     return UNITY_END();
 }

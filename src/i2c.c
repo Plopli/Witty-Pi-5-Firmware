@@ -24,6 +24,7 @@
 #include "script.h"
 #include "util.h"
 #include "file_admin.h"
+#include "usb_msc_device.h"
 
 
 #define PRODUCT_INFO_STR        PRODUCT_NAME " (Firmware: V" TO_STRING(FIRMWARE_VERSION_MAJOR) "." TO_STRING(FIRMWARE_VERSION_MINOR) "-plopli)\n"
@@ -76,7 +77,7 @@ _Static_assert(ADMIN_MAX_FILE_CONTENT + ADMIN_DOWNLOAD_PACKET_OVERHEAD <= DOWNLO
 
 #define DIRECTORY_COUNT         4
 
-#define WP5_EXT_CAPS_CURRENT    (WP5_CAP_LOG_EXT | WP5_CAP_TRANSFER_EXT)
+#define WP5_EXT_CAPS_CURRENT    (WP5_CAP_LOG_EXT | WP5_CAP_TRANSFER_EXT | WP5_CAP_TELEMETRY_EXT)
 
 
 int i2c_index = -1;
@@ -859,6 +860,10 @@ uint8_t get_config_register(uint8_t index) {
 
         case I2C_CONF_VIN_HOT_STANDBY:
             return conf_get(CONF_VIN_HOT_STANDBY);
+        case I2C_CONF_LOW_VOLTAGE_DEBOUNCE:
+            return conf_get(CONF_LOW_VOLTAGE_DEBOUNCE);
+        case I2C_CONF_EARLY_POWER_CUT:
+            return conf_get(CONF_EARLY_POWER_CUT);
     }
     return 0;
 }
@@ -1028,6 +1033,22 @@ void set_config_register(uint8_t index, uint8_t value) {
                 conf_set(CONF_VIN_HOT_STANDBY, value);
             } else {
                 debug_log("Invalid VIN_HOT_STANDBY ignored: %d\n", value);
+            }
+            break;
+
+        case I2C_CONF_LOW_VOLTAGE_DEBOUNCE:
+            if (value <= LOW_VOLTAGE_DEBOUNCE_MAX) {
+                conf_set(CONF_LOW_VOLTAGE_DEBOUNCE, value);
+            } else {
+                debug_log("Invalid lowVoltageDebounce ignored: %u\n", value);
+            }
+            break;
+
+        case I2C_CONF_EARLY_POWER_CUT:
+            if (value == 0 || value == 1) {
+                conf_set(CONF_EARLY_POWER_CUT, value);
+            } else {
+                debug_log("Invalid earlyPowerCut ignored: %u\n", value);
             }
             break;
     }
@@ -1228,11 +1249,11 @@ static void i2c_slave_handler(i2c_inst_t *i2c, i2c_slave_event_t event) {
                             }
                         }
                         break;
-                    case I2C_EXT_MAGIC:         // Read-only extended registers and reserved slots
+                    case I2C_EXT_MAGIC:         // Read-only extended registers
                     case I2C_EXT_CAPS:
-                    case 75: /* 0x4B */
-                    case 76: /* 0x4C */
-                    case 77: /* 0x4D */
+                    case I2C_EXT_STATUS_FLAGS:
+                    case I2C_EXT_FAILOVER_COUNT:
+                    case I2C_EXT_WATCHDOG_RESETS:
                     case I2C_EXT_BURST_MAX:
                         i2c_admin_reg[i2c_index - I2C_ADMIN_FIRST] = old_value;
                         break;
@@ -1281,8 +1302,16 @@ static void i2c_slave_handler(i2c_inst_t *i2c, i2c_slave_event_t event) {
                 data = WP5_EXT_MAGIC;
             } else if (i2c_index == I2C_EXT_CAPS) {
                 data = WP5_EXT_CAPS_CURRENT;
-            } else if (i2c_index >= 75 && i2c_index <= 77) {        // Reserved 0x4B..0x4D
-                data = 0x00;
+            } else if (i2c_index == I2C_EXT_STATUS_FLAGS) {
+                data = 0;
+                if (power_get_cached_rpi_3v3_present()) data |= WP5_EXT_FLAG_RPI_3V3_PRESENT;
+                if (power_was_hw_watchdog_reboot())     data |= WP5_EXT_FLAG_HW_WATCHDOG_REBOOT;
+                if (power_is_vin_recoverable())         data |= WP5_EXT_FLAG_VIN_RECOVERABLE;
+                if (is_usb_msc_device_mounted())        data |= WP5_EXT_FLAG_USB_MSC_MOUNTED;
+            } else if (i2c_index == I2C_EXT_FAILOVER_COUNT) {
+                data = power_get_failover_count();
+            } else if (i2c_index == I2C_EXT_WATCHDOG_RESETS) {
+                data = power_get_watchdog_reset_count();
             } else if (i2c_index == I2C_EXT_BURST_MAX) {
                 data = WP5_UPLOAD_BURST_MAX;
             } else if (i2c_index == I2C_ADMIN_UPLOAD_BURST) {       // Write-only burst register
