@@ -1,9 +1,33 @@
 #include <hardware/adc.h>
 #include <hardware/structs/adc.h>
 #include <hardware/sync.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "adc.h"
+#include "conf.h"
+
+
+#define ADC_RESULT_MAX_U15 32767
+
+static uint16_t clamp_adc_u15(int32_t value) {
+    if (value < 0) {
+        return 0u;
+    }
+    if (value > ADC_RESULT_MAX_U15) {
+        return (uint16_t)ADC_RESULT_MAX_U15;
+    }
+    return (uint16_t)value;
+}
+
+static const char *voltage_adj_conf_key(uint8_t channel) {
+    switch (channel) {
+        case 0u: return CONF_ADJ_VUSB;
+        case 1u: return CONF_ADJ_VIN;
+        case 2u: return CONF_ADJ_VOUT;
+        default: return NULL;
+    }
+}
 
 
 // Keep the five-conversion START2 instruction sequence used in the R3 Flash-XIP test.
@@ -93,14 +117,19 @@ bool read_voltage_mv(uint8_t channel, uint8_t *msb, uint8_t *lsb) {
 
     uint16_t value = adc_read_trimmed_mean9(channel);
     
-    uint32_t result = ((uint32_t)value * 580800) >> 16;    // equals to value*36300/4096
+    int32_t result = (int32_t)(((uint32_t)value * 580800u) >> 16);    // equals to value*36300/4096
+    const char *adj_key = voltage_adj_conf_key(channel);
+    if (adj_key != NULL) {
+        result += (int32_t)(int8_t)conf_get(adj_key) * 10;
+    }
+    uint16_t clamped = clamp_adc_u15(result);
     
     if (msb) {
-        *msb = result >> 8;
+        *msb = (uint8_t)(clamped >> 8);
     }
     
     if (lsb) {
-        *lsb = result & 0xFF;
+        *lsb = (uint8_t)(clamped & 0xFFu);
     }
     
     return true;
@@ -123,14 +152,18 @@ bool read_current_ma(uint8_t channel, uint8_t *msb, uint8_t *lsb) {
     
     uint16_t value = adc_read_trimmed_mean9(channel);
     
-    uint32_t result = ((uint32_t)value * 844800) >> 19;     // equals to value*6600/4096
+    int32_t result = (int32_t)(((uint32_t)value * 844800u) >> 19);     // equals to value*6600/4096
+    if (channel == 3u) {
+        result += (int32_t)(int8_t)conf_get(CONF_ADJ_IOUT);
+    }
+    uint16_t clamped = clamp_adc_u15(result);
     
     if (msb) {
-        *msb = result >> 8;
+        *msb = (uint8_t)(clamped >> 8);
     }
     
     if (lsb) {
-        *lsb = result & 0xFF;
+        *lsb = (uint8_t)(clamped & 0xFFu);
     }
     
     return true;
