@@ -1,6 +1,9 @@
 #ifndef _LOG_H_
 #define _LOG_H_
 
+#define LOG_FILE_MAX_BYTES    (256u * 1024u)
+#define LOG_FILE_ROTATED_PATH "/log/WittyPi5.log.1"
+
 
 /**
  * Check whether the log should be saved to file

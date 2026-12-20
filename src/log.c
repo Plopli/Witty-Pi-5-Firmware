@@ -241,7 +241,25 @@ void save_logs_to_file(void) {
 
     static FIL fp = {0};
 
-    FRESULT res = f_open(&fp, LOG_FILE_PATH, FA_OPEN_APPEND | FA_WRITE);
+    FILINFO log_info = {0};
+    FRESULT stat_res = f_stat(LOG_FILE_PATH, &log_info);
+    bool need_rotate = (stat_res == FR_OK &&
+                        log_info.fsize > 0u &&
+                        ((uint64_t)log_info.fsize + (uint64_t)available >
+                         (uint64_t)LOG_FILE_MAX_BYTES));
+
+    BYTE open_mode = FA_OPEN_APPEND | FA_WRITE;
+    if (need_rotate) {
+        (void)f_unlink(LOG_FILE_ROTATED_PATH);
+        FRESULT rename_res = f_rename(LOG_FILE_PATH, LOG_FILE_ROTATED_PATH);
+        if (rename_res != FR_OK) {
+            printf("Rotate log file failed (%u)\n", rename_res);
+            goto done;
+        }
+        open_mode = FA_CREATE_ALWAYS | FA_WRITE;
+    }
+
+    FRESULT res = f_open(&fp, LOG_FILE_PATH, open_mode);
     if (res != FR_OK) {
         printf("Open log file failed (%u)\n", res);
         goto done;

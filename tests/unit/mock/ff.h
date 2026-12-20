@@ -33,6 +33,7 @@ typedef struct {
 
 #define FR_OK       0
 #define FR_INT_ERR  2
+#define FR_NO_FILE  4
 #define FR_NO_PATH  5
 
 #define FA_READ          0x01
@@ -56,6 +57,7 @@ FRESULT f_readdir(DIR *dp, FILINFO *fno);
 FRESULT f_closedir(DIR *dp);
 FRESULT f_mkdir(const char *path);
 FRESULT f_unlink(const char *path);
+FRESULT f_rename(const char *path_old, const char *path_new);
 FRESULT f_mount(FATFS *fs, const char *path, BYTE opt);
 FRESULT f_unmount(const char *path);
 

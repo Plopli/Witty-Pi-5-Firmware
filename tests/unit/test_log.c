@@ -39,6 +39,21 @@ FAKE_VALUE_FUNC(FRESULT, f_open, FIL *, const char *, BYTE);
 FAKE_VALUE_FUNC(FRESULT, f_write, FIL *, const void *, UINT, UINT *);
 FAKE_VALUE_FUNC(FRESULT, f_sync, FIL *);
 FAKE_VALUE_FUNC(FRESULT, f_close, FIL *);
+FAKE_VALUE_FUNC(FRESULT, f_stat, const char *, FILINFO *);
+FAKE_VALUE_FUNC(FRESULT, f_unlink, const char *);
+FAKE_VALUE_FUNC(FRESULT, f_rename, const char *, const char *);
+
+static uint32_t fake_log_file_size = 0;
+static FRESULT fake_log_stat_res = FR_NO_FILE;
+
+static FRESULT fake_f_stat_log(const char *path, FILINFO *info) {
+    (void)path;
+    if (fake_log_stat_res == FR_OK && info != NULL) {
+        memset(info, 0, sizeof(*info));
+        info->fsize = fake_log_file_size;
+    }
+    return fake_log_stat_res;
+}
 
 static void fake_timestamp_to_datetime(int64_t timestamp, DateTime *dt) {
     int64_t sec = timestamp;
@@ -97,13 +112,21 @@ void setUp(void) {
     RESET_FAKE(f_write);
     RESET_FAKE(f_sync);
     RESET_FAKE(f_close);
+    RESET_FAKE(f_stat);
+    RESET_FAKE(f_unlink);
+    RESET_FAKE(f_rename);
     FFF_RESET_HISTORY();
 
+    fake_log_file_size = 0;
+    fake_log_stat_res = FR_NO_FILE;
     timestamp_to_datetime_fake.custom_fake = fake_timestamp_to_datetime;
     f_write_fake.custom_fake = capture_f_write;
     f_open_fake.return_val = FR_OK;
     f_sync_fake.return_val = FR_OK;
     f_close_fake.return_val = FR_OK;
+    f_stat_fake.custom_fake = fake_f_stat_log;
+    f_unlink_fake.return_val = FR_OK;
+    f_rename_fake.return_val = FR_OK;
     i2c_is_upload_active_fake.return_val = false;
 
     mock_pico_set_time_us(6000000);
@@ -246,6 +269,87 @@ static void test_process_log_task_defers_flush_while_upload_active(void) {
     TEST_ASSERT_EQUAL_STRING("deferred\n", captured_file_log);
 }
 
+static void test_save_logs_appends_without_rotation_at_exact_max_size(void) {
+    conf_get_fake.return_val = 1;
+    fake_log_stat_res = FR_OK;
+    fake_log_file_size = LOG_FILE_MAX_BYTES - 10u;
+
+    TEST_ASSERT_TRUE(log_write("0123456789", 10));
+    RESET_FAKE(f_open);
+    RESET_FAKE(f_unlink);
+    RESET_FAKE(f_rename);
+    f_open_fake.return_val = FR_OK;
+    f_unlink_fake.return_val = FR_OK;
+    f_rename_fake.return_val = FR_OK;
+
+    save_logs_to_file();
+
+    TEST_ASSERT_EQUAL_UINT(0, f_unlink_fake.call_count);
+    TEST_ASSERT_EQUAL_UINT(0, f_rename_fake.call_count);
+    TEST_ASSERT_EQUAL_UINT(1, f_open_fake.call_count);
+    TEST_ASSERT_EQUAL_HEX8(FA_OPEN_APPEND | FA_WRITE, f_open_fake.arg2_val);
+    TEST_ASSERT_EQUAL_STRING("0123456789", captured_file_log);
+}
+
+static void test_save_logs_rotates_when_exceeding_max_size(void) {
+    conf_get_fake.return_val = 1;
+    fake_log_stat_res = FR_OK;
+    fake_log_file_size = LOG_FILE_MAX_BYTES - 5u;
+
+    TEST_ASSERT_TRUE(log_write("hello!", 6));
+    RESET_FAKE(f_open);
+    RESET_FAKE(f_unlink);
+    RESET_FAKE(f_rename);
+    f_open_fake.return_val = FR_OK;
+    f_unlink_fake.return_val = FR_NO_FILE; /* ignored if rotated file doesn't exist yet */
+    f_rename_fake.return_val = FR_OK;
+
+    save_logs_to_file();
+
+    TEST_ASSERT_EQUAL_UINT(1, f_unlink_fake.call_count);
+    TEST_ASSERT_EQUAL_STRING(LOG_FILE_ROTATED_PATH, f_unlink_fake.arg0_val);
+    TEST_ASSERT_EQUAL_UINT(1, f_rename_fake.call_count);
+    TEST_ASSERT_EQUAL_STRING("/log/WittyPi5.log", f_rename_fake.arg0_val);
+    TEST_ASSERT_EQUAL_STRING(LOG_FILE_ROTATED_PATH, f_rename_fake.arg1_val);
+    TEST_ASSERT_EQUAL_UINT(1, f_open_fake.call_count);
+    TEST_ASSERT_EQUAL_HEX8(FA_CREATE_ALWAYS | FA_WRITE, f_open_fake.arg2_val);
+    TEST_ASSERT_EQUAL_STRING("hello!", captured_file_log);
+}
+
+static void test_save_logs_rotation_failure_preserves_ring_buffer_and_resumes_i2c(void) {
+    conf_get_fake.return_val = 1;
+    i2c_external_slave_pause_fake.return_val = true;
+    fake_log_stat_res = FR_OK;
+    fake_log_file_size = LOG_FILE_MAX_BYTES;
+
+    TEST_ASSERT_TRUE(log_write("keep-me\n", 8));
+    RESET_FAKE(f_open);
+    RESET_FAKE(f_unlink);
+    RESET_FAKE(f_rename);
+    RESET_FAKE(i2c_external_slave_pause);
+    RESET_FAKE(i2c_external_slave_resume);
+    i2c_external_slave_pause_fake.return_val = true;
+    f_open_fake.return_val = FR_OK;
+    f_unlink_fake.return_val = FR_OK;
+    f_rename_fake.return_val = FR_INT_ERR;
+
+    save_logs_to_file();
+
+    TEST_ASSERT_EQUAL_UINT(1, f_rename_fake.call_count);
+    TEST_ASSERT_EQUAL_UINT(0, f_open_fake.call_count);
+    TEST_ASSERT_EQUAL_UINT(1, i2c_external_slave_pause_fake.call_count);
+    TEST_ASSERT_EQUAL_UINT(1, i2c_external_slave_resume_fake.call_count);
+
+    /* Retry once rename succeeds: buffered bytes must still be intact */
+    f_rename_fake.return_val = FR_OK;
+    captured_file_log_len = 0;
+    captured_file_log[0] = '\0';
+    save_logs_to_file();
+
+    TEST_ASSERT_EQUAL_UINT(1, f_open_fake.call_count);
+    TEST_ASSERT_EQUAL_STRING("keep-me\n", captured_file_log);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_debug_log_unsynced_pre_2000_timestamp_clamps_safely);
@@ -256,5 +360,8 @@ int main(void) {
     RUN_TEST(test_log_write_rejects_full_and_oversized_without_wraparound);
     RUN_TEST(test_ring_buffer_wrap_around_preserves_data_without_oob_read);
     RUN_TEST(test_process_log_task_defers_flush_while_upload_active);
+    RUN_TEST(test_save_logs_appends_without_rotation_at_exact_max_size);
+    RUN_TEST(test_save_logs_rotates_when_exceeding_max_size);
+    RUN_TEST(test_save_logs_rotation_failure_preserves_ring_buffer_and_resumes_i2c);
     return UNITY_END();
 }
