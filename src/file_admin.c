@@ -11,16 +11,20 @@
 #include "log.h"
 
 #define DIRECTORY_SCHEDULE 4
+#define LOG_TAIL_DEFAULT_KB 8u
 
 // Internal download session state for chunked transfers
 typedef struct {
     char filepath[ADMIN_MAX_FILEPATH_LEN];  // Cached filepath
-    uint32_t file_size;                      // Total file size (captured at start)
+    uint32_t file_size;                      // Total file/snapshot size (captured at start)
     uint32_t offset;                         // Current read position
     bool active;                             // Session in progress
+    bool is_ram_snapshot;                    // True when serving ram_snapshot_buf instead of FatFs
+    bool has_staged_chunk;                   // True when download buffer holds a staged chunk (incl. EOF)
 } DownloadState;
 
 static DownloadState download_state = {0};
+static uint8_t ram_snapshot_buf[LOG_BUFFER_SIZE];
 
 
 /**
@@ -183,13 +187,17 @@ uint8_t file_admin_load_chunk(void) {
         download_buffer[10] = '\0';
         i2c_set_download_buffer_len(10);
         i2c_set_download_buffer_index(0);
+        download_state.has_staged_chunk = true;
 
+        bool was_ram_snapshot = download_state.is_ram_snapshot;
         // End session
         download_state.active = false;
         debug_log("Download complete\n");
 
-        // Flush urgent logs before the client starts consuming the EOF packet.
-        save_logs_to_file_if_urgent();
+        if (!was_ram_snapshot) {
+            // Flush urgent logs before the client starts consuming the EOF packet.
+            save_logs_to_file_if_urgent();
+        }
 
         return ADMIN_STATUS_OK;
     }
@@ -200,29 +208,34 @@ uint8_t file_admin_load_chunk(void) {
                           ? ADMIN_MAX_FILE_CONTENT
                           : remaining;
 
-    // Open file and seek to position
-    FIL file;
-    if (f_open(&file, download_state.filepath, FA_READ) != FR_OK) {
-        download_state.active = false;
-        return ADMIN_STATUS_IO_ERROR;
-    }
-
-    if (download_state.offset > 0) {
-        if (f_lseek(&file, download_state.offset) != FR_OK) {
-            f_close(&file);
+    UINT bytes_read = 0;
+    if (download_state.is_ram_snapshot) {
+        memcpy(&download_buffer[6], &ram_snapshot_buf[download_state.offset], chunk_size);
+        bytes_read = chunk_size;
+    } else {
+        // Open file and seek to position
+        FIL file;
+        if (f_open(&file, download_state.filepath, FA_READ) != FR_OK) {
             download_state.active = false;
             return ADMIN_STATUS_IO_ERROR;
         }
-    }
 
-    // Read chunk into buffer at offset 6 (after header: <LLLL|)
-    UINT bytes_read = 0;
-    FRESULT res = f_read(&file, &download_buffer[6], chunk_size, &bytes_read);
-    f_close(&file);
+        if (download_state.offset > 0) {
+            if (f_lseek(&file, download_state.offset) != FR_OK) {
+                f_close(&file);
+                download_state.active = false;
+                return ADMIN_STATUS_IO_ERROR;
+            }
+        }
 
-    if (res != FR_OK) {
-        download_state.active = false;
-        return ADMIN_STATUS_IO_ERROR;
+        // Read chunk into buffer at offset 6 (after header: <LLLL|)
+        FRESULT res = f_read(&file, &download_buffer[6], chunk_size, &bytes_read);
+        f_close(&file);
+
+        if (res != FR_OK) {
+            download_state.active = false;
+            return ADMIN_STATUS_IO_ERROR;
+        }
     }
 
     // Build complete packet with actual bytes_read
@@ -239,6 +252,7 @@ uint8_t file_admin_load_chunk(void) {
     download_buffer[content_end + 4] = '\0';
     i2c_set_download_buffer_len(content_end + 4);
     i2c_set_download_buffer_index(0);
+    download_state.has_staged_chunk = true;
 
     // Advance position
     download_state.offset += bytes_read;
@@ -248,8 +262,10 @@ uint8_t file_admin_load_chunk(void) {
               (unsigned long)download_state.offset,
               (unsigned long)download_state.file_size);
 
-    // This is a safe boundary before the client starts consuming the prepared download packet.
-    save_logs_to_file_if_urgent();
+    if (!download_state.is_ram_snapshot) {
+        // This is a safe boundary before the client starts consuming the prepared download packet.
+        save_logs_to_file_if_urgent();
+    }
 
     return ADMIN_STATUS_OK;
 }
@@ -408,6 +424,8 @@ uint8_t file_admin_download(uint8_t dir) {
     download_state.file_size = fno.fsize;
     download_state.offset = 0;
     download_state.active = true;
+    download_state.is_ram_snapshot = false;
+    download_state.has_staged_chunk = false;
 
     debug_log("Download started: %s (%lu bytes)\n", filepath, (unsigned long)fno.fsize);
 
@@ -474,4 +492,58 @@ uint8_t file_admin_delete(uint8_t dir) {
  */
 bool file_admin_download_is_active(void) {
     return download_state.active;
+}
+
+uint8_t file_admin_log_ram_snapshot(void) {
+    file_admin_clear_download_state();
+
+    size_t len = log_copy_ring_buffer(ram_snapshot_buf, sizeof(ram_snapshot_buf));
+    download_state.filepath[0] = '\0';
+    download_state.file_size = (uint32_t)len;
+    download_state.offset = 0;
+    download_state.active = true;
+    download_state.is_ram_snapshot = true;
+    download_state.has_staged_chunk = false;
+
+    return file_admin_load_chunk();
+}
+
+uint8_t file_admin_log_tail(void) {
+    file_admin_clear_download_state();
+
+    FILINFO fno;
+    if (f_stat(LOG_FILE_PATH, &fno) != FR_OK) {
+        return ADMIN_STATUS_FILE_NOT_FOUND;
+    }
+
+    uint8_t tail_kb = i2c_get_ext_param();
+    if (tail_kb == 0) {
+        tail_kb = LOG_TAIL_DEFAULT_KB;
+    }
+    uint32_t tail_bytes = (uint32_t)tail_kb * 1024u;
+    uint32_t start_offset = (fno.fsize > tail_bytes) ? (fno.fsize - tail_bytes) : 0u;
+
+    usb_msc_ensure_ejected();
+
+    strncpy(download_state.filepath, LOG_FILE_PATH, sizeof(download_state.filepath));
+    download_state.filepath[sizeof(download_state.filepath) - 1] = '\0';
+    download_state.file_size = fno.fsize;
+    download_state.offset = start_offset;
+    download_state.active = true;
+    download_state.is_ram_snapshot = false;
+    download_state.has_staged_chunk = false;
+
+    return file_admin_load_chunk();
+}
+
+uint8_t file_admin_log_truncate(void) {
+    if ((download_state.active || download_state.has_staged_chunk) &&
+        !download_state.is_ram_snapshot &&
+        strcmp(download_state.filepath, LOG_FILE_PATH) == 0) {
+        file_admin_clear_download_state();
+        i2c_set_download_buffer_len(0);
+        i2c_set_download_buffer_index(0);
+    }
+
+    return log_truncate_files() ? ADMIN_STATUS_OK : ADMIN_STATUS_IO_ERROR;
 }

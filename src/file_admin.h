@@ -74,4 +74,23 @@ void file_admin_clear_download_state(void);
  */
 bool file_admin_download_is_active(void);
 
+/**
+ * Snapshot live RAM log ring buffer and stage the first download chunk.
+ * Works regardless of I2C_ADMIN_DIR and does not touch FatFs.
+ */
+uint8_t file_admin_log_ram_snapshot(void);
+
+/**
+ * Start a chunked download of the tail of /log/WittyPi5.log.
+ * Tail length is read from I2C_EXT_PARAM in KiB (0 defaults to 8 KiB).
+ * Works regardless of I2C_ADMIN_DIR.
+ */
+uint8_t file_admin_log_tail(void);
+
+/**
+ * Truncate /log/WittyPi5.log, remove /log/WittyPi5.log.1, and clear any
+ * active download session on /log/WittyPi5.log.
+ */
+uint8_t file_admin_log_truncate(void);
+
 #endif

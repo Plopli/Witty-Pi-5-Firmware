@@ -107,6 +107,9 @@ FAKE_VALUE_FUNC(uint8_t, file_admin_upload, uint8_t);
 FAKE_VALUE_FUNC(uint8_t, file_admin_download, uint8_t);
 FAKE_VALUE_FUNC(uint8_t, file_admin_delete, uint8_t);
 FAKE_VALUE_FUNC(uint8_t, file_admin_load_chunk);
+FAKE_VALUE_FUNC(uint8_t, file_admin_log_ram_snapshot);
+FAKE_VALUE_FUNC(uint8_t, file_admin_log_tail);
+FAKE_VALUE_FUNC(uint8_t, file_admin_log_truncate);
 
 FAKE_VALUE_FUNC(FRESULT, f_opendir, DIR *, const char *);
 FAKE_VALUE_FUNC(FRESULT, f_readdir, DIR *, FILINFO *);
@@ -708,9 +711,9 @@ static void test_ext_magic_and_caps_are_read_only(void) {
     simulate_i2c_write_reg(I2C_EXT_MAGIC, 0x42);
     TEST_ASSERT_EQUAL_HEX8(WP5_EXT_MAGIC, simulate_i2c_read_reg(I2C_EXT_MAGIC));
 
-    TEST_ASSERT_EQUAL_HEX8(0x00, simulate_i2c_read_reg(I2C_EXT_CAPS));
+    TEST_ASSERT_EQUAL_HEX8(WP5_CAP_LOG_EXT, simulate_i2c_read_reg(I2C_EXT_CAPS));
     simulate_i2c_write_reg(I2C_EXT_CAPS, 0xFF);
-    TEST_ASSERT_EQUAL_HEX8(0x00, simulate_i2c_read_reg(I2C_EXT_CAPS));
+    TEST_ASSERT_EQUAL_HEX8(WP5_CAP_LOG_EXT, simulate_i2c_read_reg(I2C_EXT_CAPS));
 
     for (uint8_t reg = 0x4B; reg <= 0x4F; reg++) {
         TEST_ASSERT_EQUAL_HEX8(0x00, simulate_i2c_read_reg(reg));
@@ -741,6 +744,30 @@ static void test_ext_param_rw_and_guarded_while_command_pending(void) {
     simulate_i2c_write_reg(I2C_EXT_PARAM, 32);
     TEST_ASSERT_EQUAL_UINT8(32, simulate_i2c_read_reg(I2C_EXT_PARAM));
     TEST_ASSERT_EQUAL_UINT8(32, i2c_get_ext_param());
+}
+
+static void test_log_ext_admin_commands_dispatch(void) {
+    RESET_FAKE(file_admin_log_ram_snapshot);
+    RESET_FAKE(file_admin_log_tail);
+    RESET_FAKE(file_admin_log_truncate);
+    file_admin_log_ram_snapshot_fake.return_val = ADMIN_STATUS_OK;
+    file_admin_log_tail_fake.return_val = ADMIN_STATUS_OK;
+    file_admin_log_truncate_fake.return_val = ADMIN_STATUS_OK;
+
+    const uint16_t cmds[] = {
+        I2C_ADMIN_PWD_CMD_LOG_RAM_SNAPSHOT,
+        I2C_ADMIN_PWD_CMD_LOG_TAIL,
+        I2C_ADMIN_PWD_CMD_LOG_TRUNCATE,
+    };
+    for (size_t i = 0; i < sizeof(cmds) / sizeof(cmds[0]); i++) {
+        simulate_i2c_write_reg(I2C_ADMIN_PASSWORD, (uint8_t)(cmds[i] >> 8));
+        simulate_i2c_write_reg(I2C_ADMIN_COMMAND, (uint8_t)(cmds[i] & 0xFF));
+        i2c_process_pending_admin_command();
+        TEST_ASSERT_EQUAL_HEX8(ADMIN_STATUS_OK, simulate_i2c_read_reg(I2C_ADMIN_CONTEXT));
+    }
+    TEST_ASSERT_EQUAL_UINT(1, file_admin_log_ram_snapshot_fake.call_count);
+    TEST_ASSERT_EQUAL_UINT(1, file_admin_log_tail_fake.call_count);
+    TEST_ASSERT_EQUAL_UINT(1, file_admin_log_truncate_fake.call_count);
 }
 
 int main(void) {
@@ -775,5 +802,6 @@ int main(void) {
     RUN_TEST(test_file_transfer_active_combines_upload_and_download);
     RUN_TEST(test_ext_magic_and_caps_are_read_only);
     RUN_TEST(test_ext_param_rw_and_guarded_while_command_pending);
+    RUN_TEST(test_log_ext_admin_commands_dispatch);
     return UNITY_END();
 }

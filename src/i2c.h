@@ -181,6 +181,9 @@
 #define I2C_ADMIN_PWD_CMD_FILE_DOWNLOAD             0xA456
 #define I2C_ADMIN_PWD_CMD_FILE_DELETE               0xA557
 #define I2C_ADMIN_PWD_CMD_FILE_DOWNLOAD_NEXT        0xA560
+#define I2C_ADMIN_PWD_CMD_LOG_RAM_SNAPSHOT          0xA661
+#define I2C_ADMIN_PWD_CMD_LOG_TAIL                  0xA762
+#define I2C_ADMIN_PWD_CMD_LOG_TRUNCATE              0xA863
 
 
 /*

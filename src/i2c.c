@@ -76,7 +76,7 @@ _Static_assert(ADMIN_MAX_FILE_CONTENT + ADMIN_DOWNLOAD_PACKET_OVERHEAD <= DOWNLO
 
 #define DIRECTORY_COUNT         4
 
-#define WP5_EXT_CAPS_CURRENT    (0u)
+#define WP5_EXT_CAPS_CURRENT    (WP5_CAP_LOG_EXT)
 
 
 int i2c_index = -1;
@@ -675,6 +675,21 @@ static void run_admin_command_deferred(uint8_t dir, uint8_t pwd, uint8_t cmd) {
         case I2C_ADMIN_PWD_CMD_FILE_DOWNLOAD_NEXT:  // Load next chunk for chunked download
             debug_log("Admin CMD: File Download Next\n");
             status = file_admin_load_chunk();
+            break;
+
+        case I2C_ADMIN_PWD_CMD_LOG_RAM_SNAPSHOT:    // Snapshot live RAM log ring buffer
+            debug_log("Admin CMD: Log RAM Snapshot\n");
+            status = file_admin_log_ram_snapshot();
+            break;
+
+        case I2C_ADMIN_PWD_CMD_LOG_TAIL:            // Tail /log/WittyPi5.log
+            debug_log("Admin CMD: Log Tail\n");
+            status = file_admin_log_tail();
+            break;
+
+        case I2C_ADMIN_PWD_CMD_LOG_TRUNCATE:        // Truncate /log/WittyPi5.log and remove .1
+            debug_log("Admin CMD: Log Truncate\n");
+            status = file_admin_log_truncate();
             break;
 
         default:

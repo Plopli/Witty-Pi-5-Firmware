@@ -14,14 +14,13 @@
 #include "rtc.h"
 #include "i2c.h"
 #include "file_admin.h"
+#include "usb_msc_device.h"
 
 #define MAX_MESSAGE_SIZE    256
-#define BUFFER_SIZE         8192
-#define BUFFER_MASK         (BUFFER_SIZE - 1)
+#define BUFFER_SIZE         LOG_BUFFER_SIZE
+#define BUFFER_MASK         (LOG_BUFFER_SIZE - 1u)
 
 #define TIME_HEADER_SIZE    21  // [MM-DD HH:mm:ss.SSS]
-
-#define LOG_FILE_PATH       "/log/WittyPi5.log"
 
 #define SUPPRESS_LOG_FILE_SAVING_US     5000000
 
@@ -337,4 +336,57 @@ void save_logs_to_file_if_urgent(void) {
     }
 
     save_logs_to_file();
+}
+
+size_t log_copy_ring_buffer(uint8_t *dst, size_t max_len) {
+    if (dst == NULL || max_len == 0) {
+        return 0;
+    }
+
+    uint32_t ints = save_and_disable_interrupts();
+    uint32_t write_idx = log_buffer.write_idx;
+    uint32_t avail = (write_idx >= LOG_BUFFER_SIZE) ? LOG_BUFFER_SIZE : write_idx;
+    size_t to_copy = (avail > max_len) ? max_len : (size_t)avail;
+
+    if (to_copy > 0) {
+        uint32_t start = (write_idx - (uint32_t)to_copy) & BUFFER_MASK;
+        size_t first_chunk = LOG_BUFFER_SIZE - start;
+        if (first_chunk > to_copy) {
+            first_chunk = to_copy;
+        }
+        memcpy(dst, &log_buffer.buffer[start], first_chunk);
+        size_t second_chunk = to_copy - first_chunk;
+        if (second_chunk > 0) {
+            memcpy(dst + first_chunk, &log_buffer.buffer[0], second_chunk);
+        }
+    }
+    restore_interrupts(ints);
+
+    return to_copy;
+}
+
+bool log_truncate_files(void) {
+    usb_msc_ensure_ejected();
+
+    bool i2c_pause_acquired = i2c_external_slave_pause();
+    bool ok = false;
+
+    static FIL fp = {0};
+    FRESULT open_res = f_open(&fp, LOG_FILE_PATH, FA_CREATE_ALWAYS | FA_WRITE);
+    if (open_res == FR_OK) {
+        FRESULT close_res = f_close(&fp);
+        FRESULT unlink_res = f_unlink(LOG_FILE_ROTATED_PATH);
+        if (close_res == FR_OK && (unlink_res == FR_OK || unlink_res == FR_NO_FILE)) {
+            uint32_t ints = save_and_disable_interrupts();
+            log_buffer.file_idx = log_buffer.write_idx;
+            restore_interrupts(ints);
+            ok = true;
+        }
+    }
+
+    if (i2c_pause_acquired) {
+        i2c_external_slave_resume();
+    }
+
+    return ok;
 }

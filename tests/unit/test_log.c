@@ -34,6 +34,7 @@ FAKE_VALUE_FUNC(bool, i2c_download_stream_has_pending_data);
 FAKE_VALUE_FUNC(bool, i2c_is_upload_active);
 FAKE_VALUE_FUNC(bool, file_admin_download_is_active);
 FAKE_VALUE_FUNC(bool, is_usb_msc_device_mounted);
+FAKE_VOID_FUNC(usb_msc_ensure_ejected);
 
 FAKE_VALUE_FUNC(FRESULT, f_open, FIL *, const char *, BYTE);
 FAKE_VALUE_FUNC(FRESULT, f_write, FIL *, const void *, UINT, UINT *);
@@ -108,6 +109,7 @@ void setUp(void) {
     RESET_FAKE(i2c_is_upload_active);
     RESET_FAKE(file_admin_download_is_active);
     RESET_FAKE(is_usb_msc_device_mounted);
+    RESET_FAKE(usb_msc_ensure_ejected);
     RESET_FAKE(f_open);
     RESET_FAKE(f_write);
     RESET_FAKE(f_sync);
@@ -350,8 +352,106 @@ static void test_save_logs_rotation_failure_preserves_ring_buffer_and_resumes_i2
     TEST_ASSERT_EQUAL_STRING("keep-me\n", captured_file_log);
 }
 
+static void test_log_copy_ring_buffer_unwrapped_preserves_file_idx(void) {
+    conf_get_fake.return_val = 1;
+    const char *msg = "unwrapped-hello\n";
+    size_t msg_len = strlen(msg);
+    TEST_ASSERT_TRUE(log_write(msg, msg_len));
+
+    uint8_t snap[LOG_BUFFER_SIZE];
+    memset(snap, 0xCC, sizeof(snap));
+    size_t copied = log_copy_ring_buffer(snap, sizeof(snap));
+    TEST_ASSERT_EQUAL_UINT(msg_len, copied);
+    TEST_ASSERT_EQUAL_MEMORY(msg, snap, msg_len);
+
+    /* Must not modify file_idx: save_logs_to_file() still flushes the full message */
+    captured_file_log_len = 0;
+    captured_file_log[0] = '\0';
+    save_logs_to_file();
+    TEST_ASSERT_EQUAL_UINT(msg_len, captured_file_log_len);
+    TEST_ASSERT_EQUAL_MEMORY(msg, captured_file_log, msg_len);
+
+    /* Zero/NULL guards */
+    TEST_ASSERT_EQUAL_UINT(0, log_copy_ring_buffer(NULL, 16));
+    TEST_ASSERT_EQUAL_UINT(0, log_copy_ring_buffer(snap, 0));
+}
+
+static void test_log_copy_ring_buffer_wrapped_is_chronological(void) {
+    conf_get_fake.return_val = 0;
+    char filler[1024];
+    for (size_t i = 0; i < sizeof(filler); i++) {
+        filler[i] = (char)('a' + (i % 26));
+    }
+    /* Write 9000 bytes (wraps past 8192) */
+    for (int i = 0; i < 8; i++) {
+        TEST_ASSERT_TRUE(log_write(filler, sizeof(filler)));
+        process_log_task();
+    }
+    const char *tail_msg = "WRAP-END-MARKER!";
+    size_t tail_len = strlen(tail_msg);
+    char pad[808];
+    memset(pad, 'Z', sizeof(pad));
+    TEST_ASSERT_TRUE(log_write(pad, sizeof(pad)));
+    process_log_task();
+    TEST_ASSERT_TRUE(log_write(tail_msg, tail_len));
+
+    uint8_t snap[LOG_BUFFER_SIZE];
+    size_t copied = log_copy_ring_buffer(snap, sizeof(snap));
+    TEST_ASSERT_EQUAL_UINT(LOG_BUFFER_SIZE, copied);
+    /* End of chronological snapshot must be exact tail_msg preceded by 'Z's */
+    TEST_ASSERT_EQUAL_MEMORY(tail_msg, snap + copied - tail_len, tail_len);
+    TEST_ASSERT_EQUAL_CHAR('Z', snap[copied - tail_len - 1]);
+    TEST_ASSERT_EQUAL_CHAR('Z', snap[copied - tail_len - sizeof(pad)]);
+
+    /* Partial max_len returns the newest max_len bytes */
+    uint8_t small[16];
+    TEST_ASSERT_EQUAL_UINT(16, log_copy_ring_buffer(small, sizeof(small)));
+    TEST_ASSERT_EQUAL_MEMORY(tail_msg, small, 16);
+
+    /* file_idx was untouched by snapshot: tail_msg (16) + "post" (4) = 20 bytes flushed */
+    conf_get_fake.return_val = 1;
+    TEST_ASSERT_TRUE(log_write("post", 4));
+    captured_file_log_len = 0;
+    save_logs_to_file();
+    TEST_ASSERT_EQUAL_UINT(tail_len + 4, captured_file_log_len);
+    TEST_ASSERT_EQUAL_MEMORY("WRAP-END-MARKER!post", captured_file_log, tail_len + 4);
+}
+
+static void test_log_truncate_files_clears_log_and_advances_file_idx(void) {
+    conf_get_fake.return_val = 1;
+    TEST_ASSERT_TRUE(log_write("stale-before-truncate\n", 22));
+
+    RESET_FAKE(usb_msc_ensure_ejected);
+    RESET_FAKE(i2c_external_slave_pause);
+    RESET_FAKE(i2c_external_slave_resume);
+    RESET_FAKE(f_open);
+    RESET_FAKE(f_close);
+    RESET_FAKE(f_unlink);
+    i2c_external_slave_pause_fake.return_val = true;
+    f_open_fake.return_val = FR_OK;
+    f_close_fake.return_val = FR_OK;
+    f_unlink_fake.return_val = FR_NO_FILE; /* missing .1 is still OK */
+
+    TEST_ASSERT_TRUE(log_truncate_files());
+    TEST_ASSERT_EQUAL_UINT(1, usb_msc_ensure_ejected_fake.call_count);
+    TEST_ASSERT_EQUAL_UINT(1, i2c_external_slave_pause_fake.call_count);
+    TEST_ASSERT_EQUAL_UINT(1, i2c_external_slave_resume_fake.call_count);
+    TEST_ASSERT_EQUAL_UINT(1, f_open_fake.call_count);
+    TEST_ASSERT_EQUAL_STRING(LOG_FILE_PATH, f_open_fake.arg1_val);
+    TEST_ASSERT_EQUAL_HEX8(FA_CREATE_ALWAYS | FA_WRITE, f_open_fake.arg2_val);
+    TEST_ASSERT_EQUAL_UINT(1, f_unlink_fake.call_count);
+    TEST_ASSERT_EQUAL_STRING(LOG_FILE_ROTATED_PATH, f_unlink_fake.arg0_val);
+
+    /* file_idx was advanced so previously buffered bytes are NOT rewritten */
+    RESET_FAKE(f_open);
+    f_open_fake.return_val = FR_OK;
+    save_logs_to_file();
+    TEST_ASSERT_EQUAL_UINT(0, f_open_fake.call_count);
+}
+
 int main(void) {
     UNITY_BEGIN();
+    RUN_TEST(test_log_copy_ring_buffer_unwrapped_preserves_file_idx);
     RUN_TEST(test_debug_log_unsynced_pre_2000_timestamp_clamps_safely);
     RUN_TEST(test_debug_log_negative_timestamp_clamps_to_zero);
     RUN_TEST(test_debug_log_overlong_message_truncates_without_overread);
@@ -363,5 +463,7 @@ int main(void) {
     RUN_TEST(test_save_logs_appends_without_rotation_at_exact_max_size);
     RUN_TEST(test_save_logs_rotates_when_exceeding_max_size);
     RUN_TEST(test_save_logs_rotation_failure_preserves_ring_buffer_and_resumes_i2c);
+    RUN_TEST(test_log_copy_ring_buffer_wrapped_is_chronological);
+    RUN_TEST(test_log_truncate_files_clears_log_and_advances_file_idx);
     return UNITY_END();
 }

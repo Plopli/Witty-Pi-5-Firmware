@@ -29,6 +29,7 @@ FAKE_VALUE_FUNC(uint8_t, i2c_calculate_crc8, const uint8_t *, size_t);
 FAKE_VOID_FUNC(i2c_set_download_buffer_len, size_t);
 FAKE_VOID_FUNC(i2c_set_download_buffer_index, int);
 FAKE_VALUE_FUNC(const char *, i2c_get_dir_path, uint8_t);
+FAKE_VALUE_FUNC(uint8_t, i2c_get_ext_param);
 
 FAKE_VALUE_FUNC(FRESULT, f_open, FIL *, const char *, BYTE);
 FAKE_VALUE_FUNC(FRESULT, f_close, FIL *);
@@ -42,6 +43,8 @@ FAKE_VALUE_FUNC(bool, file_exists, const char *);
 FAKE_VALUE_FUNC(bool, file_delete, const char *);
 FAKE_VALUE_FUNC(bool, is_script_in_use);
 FAKE_VOID_FUNC(save_logs_to_file_if_urgent);
+FAKE_VALUE_FUNC(size_t, log_copy_ring_buffer, uint8_t *, size_t);
+FAKE_VALUE_FUNC(bool, log_truncate_files);
 
 void debug_log(const char *fmt, ...) {
     (void)fmt;
@@ -61,6 +64,7 @@ void setUp(void) {
     RESET_FAKE(i2c_set_download_buffer_len);
     RESET_FAKE(i2c_set_download_buffer_index);
     RESET_FAKE(i2c_get_dir_path);
+    RESET_FAKE(i2c_get_ext_param);
     RESET_FAKE(f_open);
     RESET_FAKE(f_close);
     RESET_FAKE(f_read);
@@ -72,6 +76,8 @@ void setUp(void) {
     RESET_FAKE(file_delete);
     RESET_FAKE(is_script_in_use);
     RESET_FAKE(save_logs_to_file_if_urgent);
+    RESET_FAKE(log_copy_ring_buffer);
+    RESET_FAKE(log_truncate_files);
     FFF_RESET_HISTORY();
 
     i2c_get_upload_buffer_fake.return_val = fake_upload_buf;
@@ -178,6 +184,142 @@ static void test_upload_fails_when_f_write_or_f_close_fails(void) {
     TEST_ASSERT_EQUAL_UINT8(ADMIN_STATUS_OK, file_admin_upload(4));
 }
 
+static uint8_t fake_ram_src[5000];
+static size_t fake_ram_src_len = 0;
+
+static size_t fake_copy_ram(uint8_t *dst, size_t max_len) {
+    size_t n = (fake_ram_src_len > max_len) ? max_len : fake_ram_src_len;
+    memcpy(dst, fake_ram_src, n);
+    return n;
+}
+
+static uint8_t real_crc8(const uint8_t *data, size_t len) {
+    uint8_t crc = 0x00;
+    for (size_t i = 0; i < len; i++) {
+        crc ^= data[i];
+        for (int j = 0; j < 8; j++) {
+            crc = (crc & 0x80) ? (uint8_t)((crc << 1) ^ 0x31) : (uint8_t)(crc << 1);
+        }
+    }
+    return crc;
+}
+
+static void test_log_ram_snapshot_streams_multi_chunk_without_fatfs(void) {
+    fake_ram_src_len = 4500;
+    for (size_t i = 0; i < fake_ram_src_len; i++) {
+        fake_ram_src[i] = (uint8_t)('A' + (i % 26));
+    }
+    log_copy_ring_buffer_fake.custom_fake = fake_copy_ram;
+    i2c_calculate_crc8_fake.custom_fake = real_crc8;
+
+    /* Chunk 1: 4000 bytes */
+    TEST_ASSERT_EQUAL_UINT8(ADMIN_STATUS_OK, file_admin_log_ram_snapshot());
+    TEST_ASSERT_TRUE(file_admin_download_is_active());
+    TEST_ASSERT_EQUAL_UINT(0, f_stat_fake.call_count);
+    TEST_ASSERT_EQUAL_UINT(0, f_open_fake.call_count);
+    TEST_ASSERT_EQUAL_UINT(0, save_logs_to_file_if_urgent_fake.call_count);
+    TEST_ASSERT_EQUAL_UINT(4010, i2c_set_download_buffer_len_fake.arg0_val);
+    TEST_ASSERT_EQUAL_MEMORY("<0FA0|", fake_download_buf, 6);
+    TEST_ASSERT_EQUAL_MEMORY(fake_ram_src, &fake_download_buf[6], 4000);
+    TEST_ASSERT_EQUAL_CHAR('>', fake_download_buf[4009]);
+
+    /* Chunk 2: remaining 500 bytes (0x01F4) */
+    TEST_ASSERT_EQUAL_UINT8(ADMIN_STATUS_OK, file_admin_load_chunk());
+    TEST_ASSERT_EQUAL_UINT(510, i2c_set_download_buffer_len_fake.arg0_val);
+    TEST_ASSERT_EQUAL_MEMORY("<01F4|", fake_download_buf, 6);
+    TEST_ASSERT_EQUAL_MEMORY(fake_ram_src + 4000, &fake_download_buf[6], 500);
+    TEST_ASSERT_EQUAL_CHAR('>', fake_download_buf[509]);
+
+    /* Chunk 3: EOF packet <0000||HH> */
+    TEST_ASSERT_EQUAL_UINT8(ADMIN_STATUS_OK, file_admin_load_chunk());
+    TEST_ASSERT_FALSE(file_admin_download_is_active());
+    TEST_ASSERT_EQUAL_UINT(10, i2c_set_download_buffer_len_fake.arg0_val);
+    TEST_ASSERT_EQUAL_MEMORY("<0000||", fake_download_buf, 7);
+    TEST_ASSERT_EQUAL_CHAR('>', fake_download_buf[9]);
+    TEST_ASSERT_EQUAL_UINT(0, f_open_fake.call_count);
+    TEST_ASSERT_EQUAL_UINT(0, save_logs_to_file_if_urgent_fake.call_count);
+}
+
+static UINT fake_stat_fsize = 0;
+static FRESULT fake_stat_res = FR_OK;
+
+static FRESULT fake_f_stat_tail(const char *path, FILINFO *info) {
+    (void)path;
+    if (fake_stat_res == FR_OK && info) {
+        memset(info, 0, sizeof(*info));
+        info->fsize = fake_stat_fsize;
+    }
+    return fake_stat_res;
+}
+
+static FRESULT fake_f_read_tail(FIL *fp, void *dst, UINT len, UINT *read_bytes) {
+    (void)fp;
+    memset(dst, 'T', len);
+    if (read_bytes) *read_bytes = len;
+    return FR_OK;
+}
+
+static void test_log_tail_seeks_default_custom_small_and_missing(void) {
+    f_stat_fake.custom_fake = fake_f_stat_tail;
+    f_open_fake.return_val = FR_OK;
+    f_lseek_fake.return_val = FR_OK;
+    f_close_fake.return_val = FR_OK;
+    f_read_fake.custom_fake = fake_f_read_tail;
+
+    /* Missing file -> FILE_NOT_FOUND */
+    fake_stat_res = FR_NO_FILE;
+    TEST_ASSERT_EQUAL_UINT8(ADMIN_STATUS_FILE_NOT_FOUND, file_admin_log_tail());
+
+    /* I2C_EXT_PARAM == 0 -> default 8 KiB tail */
+    fake_stat_res = FR_OK;
+    fake_stat_fsize = 20000;
+    i2c_get_ext_param_fake.return_val = 0;
+    TEST_ASSERT_EQUAL_UINT8(ADMIN_STATUS_OK, file_admin_log_tail());
+    TEST_ASSERT_EQUAL_UINT(1, f_lseek_fake.call_count);
+    TEST_ASSERT_EQUAL_UINT32(20000u - 8192u, f_lseek_fake.arg1_val);
+
+    /* I2C_EXT_PARAM == 1 -> last 1024 B */
+    RESET_FAKE(f_lseek);
+    f_lseek_fake.return_val = FR_OK;
+    i2c_get_ext_param_fake.return_val = 1;
+    TEST_ASSERT_EQUAL_UINT8(ADMIN_STATUS_OK, file_admin_log_tail());
+    TEST_ASSERT_EQUAL_UINT(1, f_lseek_fake.call_count);
+    TEST_ASSERT_EQUAL_UINT32(20000u - 1024u, f_lseek_fake.arg1_val);
+    TEST_ASSERT_EQUAL_UINT(1034, i2c_set_download_buffer_len_fake.arg0_val);
+
+    /* File smaller than tail_kb -> starts at offset 0 (no lseek) */
+    RESET_FAKE(f_lseek);
+    f_lseek_fake.return_val = FR_OK;
+    fake_stat_fsize = 500;
+    i2c_get_ext_param_fake.return_val = 1;
+    TEST_ASSERT_EQUAL_UINT8(ADMIN_STATUS_OK, file_admin_log_tail());
+    TEST_ASSERT_EQUAL_UINT(0, f_lseek_fake.call_count);
+    TEST_ASSERT_EQUAL_UINT(510, i2c_set_download_buffer_len_fake.arg0_val);
+}
+
+static void test_log_truncate_clears_active_log_download_and_propagates_status(void) {
+    f_stat_fake.custom_fake = fake_f_stat_tail;
+    fake_stat_res = FR_OK;
+    fake_stat_fsize = 20000;
+    f_open_fake.return_val = FR_OK;
+    f_lseek_fake.return_val = FR_OK;
+    f_close_fake.return_val = FR_OK;
+    f_read_fake.custom_fake = fake_f_read_tail;
+    i2c_get_ext_param_fake.return_val = 8;
+
+    TEST_ASSERT_EQUAL_UINT8(ADMIN_STATUS_OK, file_admin_log_tail());
+    TEST_ASSERT_TRUE(file_admin_download_is_active());
+
+    log_truncate_files_fake.return_val = true;
+    TEST_ASSERT_EQUAL_UINT8(ADMIN_STATUS_OK, file_admin_log_truncate());
+    TEST_ASSERT_EQUAL_UINT(1, log_truncate_files_fake.call_count);
+    TEST_ASSERT_FALSE(file_admin_download_is_active());
+    TEST_ASSERT_EQUAL_UINT(0, i2c_set_download_buffer_len_fake.arg0_val);
+
+    log_truncate_files_fake.return_val = false;
+    TEST_ASSERT_EQUAL_UINT8(ADMIN_STATUS_IO_ERROR, file_admin_log_truncate());
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_download_rejects_when_upload_buffer_overflowed);
@@ -185,5 +327,8 @@ int main(void) {
     RUN_TEST(test_download_passes_bounded_sizes_and_rejects_invalid_packet);
     RUN_TEST(test_delete_passes_bounded_sizes_and_rejects_invalid_packet);
     RUN_TEST(test_upload_fails_when_f_write_or_f_close_fails);
+    RUN_TEST(test_log_ram_snapshot_streams_multi_chunk_without_fatfs);
+    RUN_TEST(test_log_tail_seeks_default_custom_small_and_missing);
+    RUN_TEST(test_log_truncate_clears_active_log_download_and_propagates_status);
     return UNITY_END();
 }
