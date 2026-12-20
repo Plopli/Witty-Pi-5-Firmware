@@ -45,6 +45,8 @@ static uint64_t mock_busy_wait_us_total = 0;
 static mock_alarm_t mock_alarms[MOCK_MAX_ALARMS];
 static alarm_id_t mock_next_alarm_id = 1;
 static bool mock_alarm_pool_full = false;
+static bool mock_alarm_return_zero = false;
+static bool mock_last_alarm_added_with_irqs_disabled = false;
 
 static bool mock_gpio_state[MOCK_MAX_GPIOS];
 static gpio_irq_callback_t mock_gpio_irq_cb = NULL;
@@ -100,6 +102,8 @@ void mock_pico_reset(void) {
     memset(mock_alarms, 0, sizeof(mock_alarms));
     mock_next_alarm_id = 1;
     mock_alarm_pool_full = false;
+    mock_alarm_return_zero = false;
+    mock_last_alarm_added_with_irqs_disabled = false;
 
     memset(mock_gpio_state, 0, sizeof(mock_gpio_state));
     mock_gpio_irq_cb = NULL;
@@ -229,6 +233,14 @@ void mock_pico_advance_time_us(uint64_t delta_us) {
 
 void mock_pico_set_alarm_pool_full(bool full) {
     mock_alarm_pool_full = full;
+}
+
+void mock_pico_set_alarm_return_zero(bool enabled) {
+    mock_alarm_return_zero = enabled;
+}
+
+bool mock_pico_last_alarm_added_with_irqs_disabled(void) {
+    return mock_last_alarm_added_with_irqs_disabled;
 }
 
 size_t mock_pico_active_alarm_count(void) {
@@ -374,8 +386,12 @@ void sleep_ms(uint32_t ms) {
 
 alarm_id_t add_alarm_in_us(uint64_t us, alarm_callback_t callback, void *user_data, bool fire_if_past) {
     (void)fire_if_past;
+    mock_last_alarm_added_with_irqs_disabled = mock_irqs_disabled;
     if (!callback || mock_alarm_pool_full) {
         return -1;
+    }
+    if (mock_alarm_return_zero) {
+        return 0;
     }
     for (size_t i = 0; i < MOCK_MAX_ALARMS; ++i) {
         if (!mock_alarms[i].active) {

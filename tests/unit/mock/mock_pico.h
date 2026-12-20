@@ -25,6 +25,8 @@ void mock_pico_set_time_us(uint64_t time_us);
 uint64_t mock_pico_get_time_us(void);
 void mock_pico_advance_time_us(uint64_t delta_us);
 void mock_pico_set_alarm_pool_full(bool full);
+void mock_pico_set_alarm_return_zero(bool enabled);
+bool mock_pico_last_alarm_added_with_irqs_disabled(void);
 size_t mock_pico_active_alarm_count(void);
 
 /* GPIO state */

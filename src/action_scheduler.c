@@ -113,7 +113,11 @@ void action_scheduler_start_voltage_check(void) {
     if (old_voltage >= 0) {
         cancel_alarm(old_voltage);
     }
-    voltage_check_alarm_id = add_alarm_in_us(VOLTAGE_CHECK_INTERVAL_US, voltage_check_callback, NULL, true);
+
+    uint32_t arm_irq = save_and_disable_interrupts();
+    alarm_id_t id = add_alarm_in_us(VOLTAGE_CHECK_INTERVAL_US, voltage_check_callback, NULL, true);
+    voltage_check_alarm_id = (id > 0) ? id : -1;
+    restore_interrupts(arm_irq);
 }
 
 void action_scheduler_arm_default_on(uint8_t delay_seconds) {
@@ -152,7 +156,7 @@ void rtc_alarm_occuried_callback(void) {
         postponed_action_alarm_id = -1;
         shutdown_alarm_id = -1;
         startup_alarm_due = false;
-        shutdown_alarm_due = false;
+        shutdown_alarm_due = (seconds <= 0);
         retry_over_temp_due = false;
         retry_below_temp_due = false;
         restore_interrupts(irq_state);
@@ -160,7 +164,18 @@ void rtc_alarm_occuried_callback(void) {
         if (old_startup >= 0) cancel_alarm(old_startup);
         if (old_postponed >= 0) cancel_alarm(old_postponed);
         if (old_shutdown >= 0) cancel_alarm(old_shutdown);
-        shutdown_alarm_id = add_alarm_in_us((int64_t)seconds * 1000000, shutdown_alarm_callback, NULL, true);
+        if (seconds > 0) {
+            uint32_t arm_irq = save_and_disable_interrupts();
+            alarm_id_t id = add_alarm_in_us((int64_t)seconds * 1000000, shutdown_alarm_callback, NULL, true);
+            if (id > 0) {
+                shutdown_alarm_id = id;
+            } else {
+                /* id == 0 (already due) or < 0 (alarm pool exhausted): fire immediately rather than dropping */
+                shutdown_alarm_id = -1;
+                shutdown_alarm_due = true;
+            }
+            restore_interrupts(arm_irq);
+        }
     } else if (type == ALARM_TYPE_STARTUP) {
         int seconds = bcd_to_dec(conf_get(CONF_ALARM1_SECOND));
         debug_log("Will startup in %d second.\n", seconds);
@@ -173,7 +188,7 @@ void rtc_alarm_occuried_callback(void) {
         postponed_action_alarm_id = -1;
         startup_alarm_id = -1;
         shutdown_alarm_due = false;
-        startup_alarm_due = false;
+        startup_alarm_due = (seconds <= 0);
         retry_over_temp_due = false;
         retry_below_temp_due = false;
         restore_interrupts(irq_state);
@@ -181,7 +196,18 @@ void rtc_alarm_occuried_callback(void) {
         if (old_shutdown >= 0) cancel_alarm(old_shutdown);
         if (old_postponed >= 0) cancel_alarm(old_postponed);
         if (old_startup >= 0) cancel_alarm(old_startup);
-        startup_alarm_id = add_alarm_in_us((int64_t)seconds * 1000000, startup_alarm_callback, NULL, true);
+        if (seconds > 0) {
+            uint32_t arm_irq = save_and_disable_interrupts();
+            alarm_id_t id = add_alarm_in_us((int64_t)seconds * 1000000, startup_alarm_callback, NULL, true);
+            if (id > 0) {
+                startup_alarm_id = id;
+            } else {
+                /* id == 0 (already due) or < 0 (alarm pool exhausted): fire immediately rather than dropping */
+                startup_alarm_id = -1;
+                startup_alarm_due = true;
+            }
+            restore_interrupts(arm_irq);
+        }
     } else {
         debug_log("Alarm occurs in wrong state: rpi_state=%d, alarm_type=%d\n", current_rpi_state, type);
     }
@@ -215,12 +241,15 @@ void perform_temp_action(uint8_t action, bool below, bool retry) {
             restore_interrupts(irq_state);
 
             if (old_postponed >= 0) cancel_alarm(old_postponed);
-            postponed_action_alarm_id = add_alarm_in_us(
+            uint32_t arm_irq = save_and_disable_interrupts();
+            alarm_id_t id = add_alarm_in_us(
                 ACTION_RETRY_INTERVAL_US,
                 below ? retry_below_temp_startup_callback : retry_over_temp_startup_callback,
                 NULL,
                 true
             );
+            postponed_action_alarm_id = (id > 0) ? id : -1;
+            restore_interrupts(arm_irq);
         }
     } else if (action == TEMP_ACTION_SHUTDOWN) {
         debug_log("%s-temperature shutdown occurs.\n", below ? "Below" : "Over");
@@ -274,7 +303,10 @@ void action_scheduler_process_task(void) {
             postponed_action_alarm_id = -1;
             restore_interrupts(inner_irq);
             if (old_postponed >= 0) cancel_alarm(old_postponed);
-            postponed_action_alarm_id = add_alarm_in_us(ACTION_RETRY_INTERVAL_US, startup_alarm_callback, NULL, true);
+            uint32_t arm_irq = save_and_disable_interrupts();
+            alarm_id_t id = add_alarm_in_us(ACTION_RETRY_INTERVAL_US, startup_alarm_callback, NULL, true);
+            postponed_action_alarm_id = (id > 0) ? id : -1;
+            restore_interrupts(arm_irq);
         }
     }
 

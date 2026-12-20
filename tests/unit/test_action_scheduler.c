@@ -235,6 +235,7 @@ static void test_default_on_immediate_and_disabled_modes(void) {
 
     action_scheduler_arm_default_on(0);
     TEST_ASSERT_FALSE(action_scheduler_has_pending_startup());
+    TEST_ASSERT_EQUAL_UINT(0, mock_pico_active_alarm_count());
     TEST_ASSERT_EQUAL_UINT(1, request_startup_fake.call_count);
     TEST_ASSERT_EQUAL_UINT8(ACTION_REASON_POWER_CONNECTED, request_startup_fake.arg0_val);
 }
@@ -295,6 +296,73 @@ static void test_voltage_check_deferred_during_file_transfer_while_alarms_still_
     TEST_ASSERT_EQUAL_UINT(1, power_source_polling_fake.call_count);
 }
 
+static void test_zero_second_startup_alarm_fires_without_timer_and_clears_pending(void) {
+    fake_alarm1_second = 0x00;
+    rtc_get_alarm_type_fake.return_val = ALARM_TYPE_STARTUP;
+    mock_pico_set_alarm_pool_full(true);
+
+    rtc_alarm_occuried_callback();
+    TEST_ASSERT_EQUAL_UINT(0, mock_pico_active_alarm_count());
+    TEST_ASSERT_TRUE(action_scheduler_has_pending_startup());
+    TEST_ASSERT_EQUAL_UINT(0, request_startup_fake.call_count);
+
+    action_scheduler_process_task();
+    TEST_ASSERT_EQUAL_UINT(1, request_startup_fake.call_count);
+    TEST_ASSERT_FALSE(startup_was_in_isr);
+    TEST_ASSERT_EQUAL_UINT8(ACTION_REASON_ALARM1, request_startup_fake.arg0_val);
+    TEST_ASSERT_FALSE(action_scheduler_has_pending_startup());
+}
+
+static void test_zero_second_shutdown_alarm_fires_without_timer(void) {
+    current_rpi_state = STATE_ON;
+    fake_alarm2_second = 0x00;
+    rtc_get_alarm_type_fake.return_val = ALARM_TYPE_SHUTDOWN;
+    mock_pico_set_alarm_pool_full(true);
+
+    rtc_alarm_occuried_callback();
+    TEST_ASSERT_EQUAL_UINT(0, mock_pico_active_alarm_count());
+    TEST_ASSERT_EQUAL_UINT(0, request_shutdown_fake.call_count);
+
+    action_scheduler_process_task();
+    TEST_ASSERT_EQUAL_UINT(1, request_shutdown_fake.call_count);
+    TEST_ASSERT_FALSE(shutdown_was_in_isr);
+    TEST_ASSERT_FALSE(request_shutdown_fake.arg0_val);
+    TEST_ASSERT_EQUAL_UINT8(ACTION_REASON_ALARM2, request_shutdown_fake.arg1_val);
+}
+
+static void test_nonzero_alarm_arms_with_irqs_disabled_and_handles_zero_return(void) {
+    /* Non-zero alarm arms inside an IRQ-disabled critical section and counts down */
+    fake_alarm1_second = 0x02;
+    rtc_get_alarm_type_fake.return_val = ALARM_TYPE_STARTUP;
+    rtc_alarm_occuried_callback();
+    TEST_ASSERT_TRUE(mock_pico_last_alarm_added_with_irqs_disabled());
+    TEST_ASSERT_EQUAL_UINT(1, mock_pico_active_alarm_count());
+    TEST_ASSERT_TRUE(action_scheduler_has_pending_startup());
+
+    mock_pico_advance_time_us(2000000ULL);
+    action_scheduler_process_task();
+    TEST_ASSERT_EQUAL_UINT(1, request_startup_fake.call_count);
+    TEST_ASSERT_FALSE(action_scheduler_has_pending_startup());
+
+    /* If add_alarm_in_us() returns 0 (already due on RP2350), startup fires immediately */
+    RESET_FAKE(request_startup);
+    request_startup_fake.custom_fake = record_startup_context;
+    mock_pico_set_alarm_return_zero(true);
+    rtc_alarm_occuried_callback();
+    TEST_ASSERT_TRUE(action_scheduler_has_pending_startup());
+    action_scheduler_process_task();
+    TEST_ASSERT_EQUAL_UINT(1, request_startup_fake.call_count);
+    TEST_ASSERT_FALSE(action_scheduler_has_pending_startup());
+
+    /* Same fallback for shutdown alarm returning 0 */
+    current_rpi_state = STATE_ON;
+    fake_alarm2_second = 0x02;
+    rtc_get_alarm_type_fake.return_val = ALARM_TYPE_SHUTDOWN;
+    rtc_alarm_occuried_callback();
+    action_scheduler_process_task();
+    TEST_ASSERT_EQUAL_UINT(1, request_shutdown_fake.call_count);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_scheduled_shutdown_is_deferred_out_of_timer_isr);
@@ -307,5 +375,8 @@ int main(void) {
     RUN_TEST(test_default_on_countdown_is_non_blocking_and_fires_at_deadline);
     RUN_TEST(test_default_on_cancels_when_rpi_leaves_state_off);
     RUN_TEST(test_voltage_check_deferred_during_file_transfer_while_alarms_still_run);
+    RUN_TEST(test_zero_second_startup_alarm_fires_without_timer_and_clears_pending);
+    RUN_TEST(test_zero_second_shutdown_alarm_fires_without_timer);
+    RUN_TEST(test_nonzero_alarm_arms_with_irqs_disabled_and_handles_zero_return);
     return UNITY_END();
 }
