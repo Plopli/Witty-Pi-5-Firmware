@@ -620,7 +620,7 @@ static void test_upload_frame_active_clears_on_buffer_overflow(void) {
     simulate_i2c_write_reg(I2C_ADMIN_UPLOAD, PACKET_BEGIN);
     TEST_ASSERT_TRUE(i2c_is_upload_active());
 
-    for (size_t i = 0; i < 4096; i++) {
+    for (size_t i = 0; i < I2C_UPLOAD_BUFFER_SIZE; i++) {
         simulate_i2c_write_reg(I2C_ADMIN_UPLOAD, 'Z');
     }
 
@@ -930,6 +930,36 @@ static void test_ext_telemetry_registers_and_new_conf_validation(void) {
     TEST_ASSERT_EQUAL_UINT(2, conf_set_fake.call_count);
 }
 
+static void test_raw_binary_burst_preserves_delimiters_and_nul_bytes(void) {
+    mock_pico_set_time_us(1000000ULL);
+    i2c_reset_upload_buffer();
+
+    const uint8_t raw_burst[] = {
+        I2C_ADMIN_UPLOAD_BURST, 8,
+        'W', 'O', 0x00, '<', '>', '|', 0xFF, '>'
+    };
+    push_i2c_burst_stream(raw_burst, sizeof(raw_burst), true);
+
+    TEST_ASSERT_FALSE(i2c_is_upload_buffer_overflowed());
+    TEST_ASSERT_EQUAL_UINT(8, i2c_get_upload_buffer_len());
+    TEST_ASSERT_EQUAL_MEMORY(&raw_burst[2], i2c_get_upload_buffer(), 8);
+    /* Must remain active even after '>' delimiter bytes */
+    TEST_ASSERT_TRUE(i2c_is_raw_burst_active());
+    TEST_ASSERT_TRUE(i2c_is_upload_active());
+
+    /* Expires after 500 ms monotonic timeout */
+    mock_pico_advance_time_us(I2C_BURST_STREAMING_TIMEOUT_US);
+    TEST_ASSERT_FALSE(i2c_is_raw_burst_active());
+    TEST_ASSERT_FALSE(i2c_is_upload_active());
+
+    /* Reset clears active flag and buffer length immediately */
+    push_i2c_burst_stream(raw_burst, sizeof(raw_burst), true);
+    TEST_ASSERT_TRUE(i2c_is_upload_active());
+    i2c_reset_upload_buffer();
+    TEST_ASSERT_FALSE(i2c_is_upload_active());
+    TEST_ASSERT_EQUAL_UINT(0, i2c_get_upload_buffer_len());
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_i2c_slave_request_in_isr_uses_busy_wait_not_sleep);
@@ -966,5 +996,6 @@ int main(void) {
     RUN_TEST(test_burst_upload_self_syncs_and_rejects_invalid_lengths);
     RUN_TEST(test_transfer_registers_credit_throttled_implicit_heartbeat);
     RUN_TEST(test_ext_telemetry_registers_and_new_conf_validation);
+    RUN_TEST(test_raw_binary_burst_preserves_delimiters_and_nul_bytes);
     return UNITY_END();
 }

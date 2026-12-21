@@ -1,19 +1,11 @@
 #include <hardware/watchdog.h>
+#include <pico/bootrom.h>
+#include <pico/stdio.h>
 
 #include "flash.h"
 #include "log.h"
 #include "led.h"
 #include "i2c.h"
-
-#if defined(PICO_RP2350) && !defined(WP5_TEST_FLASH_XIP) && !defined(XIP_NOCACHE_NOALLOC_NOTRANSLATE_BASE)
-#error "XIP_NOCACHE_NOALLOC_NOTRANSLATE_BASE is required on RP2350"
-#endif
-
-#ifdef XIP_NOCACHE_NOALLOC_NOTRANSLATE_BASE
-#define WP5_FLASH_READ_BASE XIP_NOCACHE_NOALLOC_NOTRANSLATE_BASE
-#else
-#define WP5_FLASH_READ_BASE XIP_BASE
-#endif
 
 uint8_t boot_sector[FAT_BLOCK_SIZE] = {
     //---------------- Sector 0: Boot Sector ----------------//
@@ -311,4 +303,54 @@ bool flash_fatfs_write(int block, uint8_t *buffer, size_t buffer_size) {
         return false;
     }
     return flash_fatfs_write_offset((uint32_t)block, 0u, buffer, buffer_size);
+}
+
+
+bool flash_write_4k_sector_raw(uint32_t flash_offset, const uint8_t *data_4k) {
+    if (data_4k == NULL ||
+        flash_offset < FLASH_OTA_MIN_OFFSET ||
+        (flash_offset & (FLASH_SECTOR_SIZE - 1u)) != 0u ||
+        flash_offset > FLASH_FAT_OFFSET ||
+        (FLASH_FAT_OFFSET - flash_offset) < FLASH_SECTOR_SIZE) {
+        return false;
+    }
+
+    bool i2c_pause_acquired = i2c_external_slave_pause();
+    stdio_set_driver_enabled(&stdio_usb, false);
+    watchdog_update();
+
+    uint32_t ints = save_and_disable_interrupts();
+    flash_range_erase(flash_offset, FLASH_SECTOR_SIZE);
+    flash_range_program(flash_offset, data_4k, FLASH_SECTOR_SIZE);
+    restore_interrupts(ints);
+
+    watchdog_update();
+    stdio_set_driver_enabled(&stdio_usb, true);
+
+    if (i2c_pause_acquired) {
+        i2c_external_slave_resume();
+    }
+
+    return true;
+}
+
+
+int flash_explicit_buy_safe(void) {
+    static uint8_t explicit_buy_buf[4096] __attribute__((aligned(4)));
+
+    bool i2c_pause_acquired = i2c_external_slave_pause();
+    stdio_set_driver_enabled(&stdio_usb, false);
+    watchdog_update();
+
+    /* rom_explicit_buy() calls flash_safe_execute(), which handles IRQ locking itself. */
+    int rc = rom_explicit_buy(explicit_buy_buf, sizeof(explicit_buy_buf));
+
+    watchdog_update();
+    stdio_set_driver_enabled(&stdio_usb, true);
+
+    if (i2c_pause_acquired) {
+        i2c_external_slave_resume();
+    }
+
+    return rc;
 }

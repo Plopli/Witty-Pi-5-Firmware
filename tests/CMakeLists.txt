@@ -205,3 +205,8 @@ add_wp5_unit_test(unit_warm_reboot
     unit/test_warm_reboot.c
     ${WP5_SRC_DIR}/warm_reboot.c
 )
+
+add_wp5_unit_test(unit_ota_crypto
+    unit/test_ota_crypto.c
+    ${WP5_SRC_DIR}/ota_crypto.c
+)

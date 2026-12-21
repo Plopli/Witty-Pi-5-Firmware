@@ -695,3 +695,9 @@ __attribute__((weak)) int rom_reboot(uint32_t flags, uint32_t delay_ms, uint32_t
     (void)p1;
     return 0;
 }
+
+__attribute__((weak)) int rom_explicit_buy(uint8_t *buffer, uint32_t buffer_size) {
+    (void)buffer;
+    (void)buffer_size;
+    return 0;
+}

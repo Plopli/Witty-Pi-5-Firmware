@@ -14,9 +14,20 @@
 // FAT cluster size: 8 sectors = 4096 bytes (same as FLASH_SECTOR_SIZE)
 
 #define FLASH_FAT_OFFSET       0x1F0000
+#define FLASH_OTA_MIN_OFFSET   0x2000u
 
 #define FAT_BLOCK_NUM          28672  // 14MB
 #define FAT_BLOCK_SIZE         512
+
+#if defined(PICO_RP2350) && !defined(WP5_TEST_FLASH_XIP) && !defined(XIP_NOCACHE_NOALLOC_NOTRANSLATE_BASE)
+#error "XIP_NOCACHE_NOALLOC_NOTRANSLATE_BASE is required on RP2350"
+#endif
+
+#ifdef XIP_NOCACHE_NOALLOC_NOTRANSLATE_BASE
+#define WP5_FLASH_READ_BASE XIP_NOCACHE_NOALLOC_NOTRANSLATE_BASE
+#else
+#define WP5_FLASH_READ_BASE XIP_BASE
+#endif
 
 
 /**
@@ -85,6 +96,26 @@ bool flash_fatfs_write(int block, uint8_t *buffer, size_t buffer_size);
  * @return true if write succeed, false on invalid range or arguments
  */
 bool flash_fatfs_write_offset(uint32_t block, uint32_t offset, const uint8_t *buffer, size_t buffer_size);
+
+/**
+ * Erase and program a raw 4 KiB flash sector within the OTA A/B slot region
+ * ([FLASH_OTA_MIN_OFFSET, FLASH_FAT_OFFSET)).
+ * Pauses external I2C1, disables USB stdio, feeds watchdog, and masks IRQs.
+ *
+ * @param flash_offset 4 KiB-aligned raw storage offset
+ * @param data_4k Pointer to 4096 bytes to write
+ * @return true on success, false if arguments or bounds are invalid
+ */
+bool flash_write_4k_sector_raw(uint32_t flash_offset, const uint8_t *data_4k);
+
+/**
+ * Safely call RP2350 BootROM rom_explicit_buy() to commit a TBYB update.
+ * Pauses external I2C1, disables USB stdio, and feeds watchdog. Does NOT
+ * mask interrupts externally because rom_explicit_buy() uses flash_safe_execute().
+ *
+ * @return BootROM return code (0 / BOOTROM_OK on success)
+ */
+int flash_explicit_buy_safe(void);
 
 
 #endif

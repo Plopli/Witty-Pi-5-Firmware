@@ -64,7 +64,7 @@
  * RAM impact: 2 * 4096 = 8KB (RP2350 has 520KB SRAM total)
  */
 #define DOWNLOAD_BUFFER_SIZE	4096
-#define UPLOAD_BUFFER_SIZE	    4096
+#define UPLOAD_BUFFER_SIZE	    I2C_UPLOAD_BUFFER_SIZE
 
 // Packet overhead for chunked download: <LLLL|content|HH>
 #define ADMIN_DOWNLOAD_PACKET_OVERHEAD (1 + 4 + 1 + 1 + 2 + 1)
@@ -114,6 +114,9 @@ static bool upload_buffer_overflow = false;
 static size_t upload_buffer_len = 0;
 static volatile bool upload_frame_active = false;
 static volatile uint64_t upload_last_byte_us = 0;
+static volatile bool upload_raw_binary_mode = false;
+static volatile bool upload_burst_active = false;
+static volatile uint64_t last_burst_upload_us = 0;
 static uint8_t upload_burst_remaining = 0;
 static bool upload_burst_discard = false;
 
@@ -1134,11 +1137,12 @@ static void handle_upload_byte(uint8_t data) {
         upload_buffer_len = 0;
         upload_buffer_overflow = false;
         upload_frame_active = true;
+        upload_raw_binary_mode = false;
         upload_last_byte_us = time_us_64();
     }
     // Hard boundary protection
     if (!upload_buffer_overflow) {
-        if (upload_buffer_index < UPLOAD_BUFFER_SIZE) {
+        if (upload_buffer_index < (int)UPLOAD_BUFFER_SIZE) {
             if (upload_frame_active) {
                 upload_last_byte_us = time_us_64();
             }
@@ -1146,7 +1150,7 @@ static void handle_upload_byte(uint8_t data) {
             upload_buffer_len = (size_t)upload_buffer_index;
             if (data == PACKET_END) {
                 bool added_terminator = false;
-                if (upload_buffer_index < UPLOAD_BUFFER_SIZE) {
+                if (upload_buffer_index < (int)UPLOAD_BUFFER_SIZE) {
                     upload_buffer[upload_buffer_index++] = '\0';
                     added_terminator = true;
                 }
@@ -1156,6 +1160,19 @@ static void handle_upload_byte(uint8_t data) {
         } else {
             upload_buffer_overflow = true;
             upload_frame_active = false;
+        }
+    }
+}
+
+static void handle_raw_upload_byte(uint8_t data) {
+    upload_burst_active = true;
+    last_burst_upload_us = time_us_64();
+    if (!upload_buffer_overflow) {
+        if (upload_buffer_index < (int)UPLOAD_BUFFER_SIZE) {
+            upload_buffer[upload_buffer_index++] = data;
+            upload_buffer_len = (size_t)upload_buffer_index;
+        } else {
+            upload_buffer_overflow = true;
         }
     }
 }
@@ -1210,6 +1227,8 @@ static void i2c_slave_handler(i2c_inst_t *i2c, i2c_slave_event_t event) {
                             upload_buffer_len = 0;
                             upload_buffer_overflow = false;
                             upload_frame_active = false;
+                            upload_raw_binary_mode = false;
+                            upload_burst_active = false;
                             upload_burst_remaining = 0;
                             upload_burst_discard = false;
                             file_admin_clear_download_state();  // Clear chunked download session
@@ -1241,7 +1260,15 @@ static void i2c_slave_handler(i2c_inst_t *i2c, i2c_slave_event_t event) {
                             }
                             keep_i2c_index = true;
                         } else {
-                            handle_upload_byte(data);
+                            if (!upload_raw_binary_mode && !upload_frame_active &&
+                                upload_buffer_index == 0 && data != PACKET_BEGIN) {
+                                upload_raw_binary_mode = true;
+                            }
+                            if (upload_raw_binary_mode) {
+                                handle_raw_upload_byte(data);
+                            } else {
+                                handle_upload_byte(data);
+                            }
                             record_transfer_heartbeat();
                             upload_burst_remaining--;
                             if (upload_burst_remaining > 0) {
@@ -1368,6 +1395,9 @@ void i2c_devices_init(void) {
     external_i2c_seen_activity = false;
     upload_frame_active = false;
     upload_last_byte_us = 0;
+    upload_raw_binary_mode = false;
+    upload_burst_active = false;
+    last_burst_upload_us = 0;
     upload_burst_remaining = 0;
     upload_burst_discard = false;
 
@@ -1767,11 +1797,38 @@ bool i2c_download_stream_has_pending_data(void) {
 }
 
 
+bool i2c_is_raw_burst_active(void) {
+    uint32_t irq_state = save_and_disable_interrupts();
+    bool active = upload_burst_active;
+    uint64_t last_us = last_burst_upload_us;
+    restore_interrupts(irq_state);
+
+    if (!active) {
+        return false;
+    }
+
+    uint64_t now_us = time_us_64();
+    if (now_us >= last_us && (now_us - last_us) >= I2C_BURST_STREAMING_TIMEOUT_US) {
+        irq_state = save_and_disable_interrupts();
+        if (upload_burst_active && last_burst_upload_us == last_us) {
+            upload_burst_active = false;
+        }
+        active = upload_burst_active;
+        restore_interrupts(irq_state);
+    }
+
+    return active;
+}
+
 /**
- * Check whether an I2C_ADMIN_UPLOAD (0x43) frame is actively open.
- * Stale frames automatically expire after I2C_UPLOAD_ACTIVE_TIMEOUT_US.
+ * Check whether an I2C_ADMIN_UPLOAD (0x43) frame or raw binary burst is actively open.
+ * Stale frames automatically expire after timeout.
  */
 bool i2c_is_upload_active(void) {
+    if (i2c_is_raw_burst_active()) {
+        return true;
+    }
+
     uint32_t irq_state = save_and_disable_interrupts();
     bool active = upload_frame_active;
     uint64_t last_us = upload_last_byte_us;
@@ -1800,4 +1857,29 @@ bool i2c_is_file_transfer_active(void) {
 
 uint8_t i2c_get_ext_param(void) {
     return i2c_admin_reg[I2C_EXT_PARAM - I2C_ADMIN_FIRST];
+}
+
+void i2c_reset_upload_buffer(void) {
+    uint32_t irq_state = save_and_disable_interrupts();
+    upload_buffer_index = 0;
+    upload_buffer_len = 0;
+    upload_buffer_overflow = false;
+    upload_frame_active = false;
+    upload_raw_binary_mode = false;
+    upload_burst_active = false;
+    upload_burst_remaining = 0;
+    upload_burst_discard = false;
+    restore_interrupts(irq_state);
+}
+
+void i2c_credit_transfer_heartbeat(void) {
+    uint32_t irq_state = save_and_disable_interrupts();
+    record_transfer_heartbeat();
+    restore_interrupts(irq_state);
+}
+
+void i2c_set_admin_context(uint8_t status) {
+    uint32_t irq_state = save_and_disable_interrupts();
+    i2c_admin_reg[I2C_ADMIN_CONTEXT - I2C_ADMIN_FIRST] = status;
+    restore_interrupts(irq_state);
 }

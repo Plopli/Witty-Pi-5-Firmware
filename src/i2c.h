@@ -231,6 +231,8 @@
 #define PACKET_END              '>'
 
 #define I2C_UPLOAD_ACTIVE_TIMEOUT_US 5000000ULL
+#define I2C_BURST_STREAMING_TIMEOUT_US 500000ULL
+#define I2C_UPLOAD_BUFFER_SIZE       4128u
  
 
 /**
@@ -382,5 +384,17 @@ bool i2c_is_file_transfer_active(void);
 
 /** Get the extended protocol parameter register value (I2C_EXT_PARAM, 0x4A). */
 uint8_t i2c_get_ext_param(void);
+
+/** Reset upload buffer and framing state (call outside IRQ or with IRQs masked). */
+void i2c_reset_upload_buffer(void);
+
+/** Credit the throttled implicit Pi watchdog heartbeat during transfer/OTA operations. */
+void i2c_credit_transfer_heartbeat(void);
+
+/** Write the I2C_ADMIN_CONTEXT (0x41) status register. */
+void i2c_set_admin_context(uint8_t status);
+
+/** Check whether a raw binary burst upload is currently active (with monotonic timeout). */
+bool i2c_is_raw_burst_active(void);
 
 #endif
