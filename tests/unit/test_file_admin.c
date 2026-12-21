@@ -47,12 +47,16 @@ FAKE_VOID_FUNC(save_logs_to_file_if_urgent);
 FAKE_VALUE_FUNC(size_t, log_copy_ring_buffer, uint8_t *, size_t);
 FAKE_VALUE_FUNC(bool, log_truncate_files);
 
+static unsigned int debug_log_calls = 0;
+
 void debug_log(const char *fmt, ...) {
     (void)fmt;
+    debug_log_calls++;
 }
 
 void setUp(void) {
     mock_pico_reset();
+    debug_log_calls = 0;
     memset(fake_upload_buf, 0, sizeof(fake_upload_buf));
     memset(fake_download_buf, 0, sizeof(fake_download_buf));
 
@@ -359,6 +363,68 @@ static void test_download_resend_rewinds_without_advancing_offset(void) {
     TEST_ASSERT_EQUAL_MEMORY("<01F4|", fake_download_buf, 6);
 }
 
+static bool fake_unpack_filename_ok(const uint8_t *in, size_t len, char *out, size_t out_sz) {
+    (void)in;
+    (void)len;
+    strncpy(out, "sched.wpi", out_sz);
+    out[out_sz - 1] = '\0';
+    return true;
+}
+
+static void test_quiet_inspection_downloads_emit_zero_debug_logs(void) {
+    fake_staged_dl_len = 0;
+    i2c_set_download_buffer_len_fake.custom_fake = track_dl_len;
+    i2c_get_download_buffer_len_fake.custom_fake = get_tracked_dl_len;
+    i2c_calculate_crc8_fake.custom_fake = real_crc8;
+
+    /* 1. Memory download (0xB065 OTA_INFO) + EOF + resend -> zero logs */
+    const uint8_t json[] = "{\"ota_state\":\"idle\"}";
+    debug_log_calls = 0;
+    TEST_ASSERT_EQUAL_UINT8(ADMIN_STATUS_OK, file_admin_stage_memory_download(json, sizeof(json) - 1u));
+    TEST_ASSERT_TRUE(file_admin_download_is_quiet());
+    TEST_ASSERT_EQUAL_UINT8(ADMIN_STATUS_OK, file_admin_load_chunk());
+    TEST_ASSERT_FALSE(file_admin_download_is_active());
+    TEST_ASSERT_TRUE(file_admin_download_is_quiet());
+    TEST_ASSERT_EQUAL_UINT8(ADMIN_STATUS_OK, file_admin_download_resend());
+    TEST_ASSERT_EQUAL_UINT(0u, debug_log_calls);
+
+    /* 2. RAM log snapshot (0xA661) multi-chunk + EOF -> zero logs */
+    fake_ram_src_len = 4200;
+    memset(fake_ram_src, 'L', fake_ram_src_len);
+    log_copy_ring_buffer_fake.custom_fake = fake_copy_ram;
+    debug_log_calls = 0;
+    TEST_ASSERT_EQUAL_UINT8(ADMIN_STATUS_OK, file_admin_log_ram_snapshot());
+    TEST_ASSERT_TRUE(file_admin_download_is_quiet());
+    TEST_ASSERT_EQUAL_UINT8(ADMIN_STATUS_OK, file_admin_load_chunk());
+    TEST_ASSERT_EQUAL_UINT8(ADMIN_STATUS_OK, file_admin_load_chunk());
+    TEST_ASSERT_EQUAL_UINT(0u, debug_log_calls);
+
+    /* 3. Log tail (0xA762) + EOF -> zero logs */
+    f_stat_fake.custom_fake = fake_f_stat_tail;
+    fake_stat_res = FR_OK;
+    fake_stat_fsize = 500;
+    f_open_fake.return_val = FR_OK;
+    f_lseek_fake.return_val = FR_OK;
+    f_close_fake.return_val = FR_OK;
+    f_read_fake.custom_fake = fake_f_read_tail;
+    i2c_get_ext_param_fake.return_val = 8;
+    debug_log_calls = 0;
+    TEST_ASSERT_EQUAL_UINT8(ADMIN_STATUS_OK, file_admin_log_tail());
+    TEST_ASSERT_TRUE(file_admin_download_is_quiet());
+    TEST_ASSERT_EQUAL_UINT8(ADMIN_STATUS_OK, file_admin_load_chunk());
+    TEST_ASSERT_EQUAL_UINT(0u, debug_log_calls);
+
+    /* 4. Normal file download (0xA456) is NOT quiet and logs start/chunk/complete */
+    i2c_is_upload_buffer_overflowed_fake.return_val = false;
+    i2c_unpack_filename_fake.custom_fake = fake_unpack_filename_ok;
+    fake_stat_fsize = 100;
+    debug_log_calls = 0;
+    TEST_ASSERT_EQUAL_UINT8(ADMIN_STATUS_OK, file_admin_download(4));
+    TEST_ASSERT_FALSE(file_admin_download_is_quiet());
+    TEST_ASSERT_EQUAL_UINT8(ADMIN_STATUS_OK, file_admin_load_chunk());
+    TEST_ASSERT_EQUAL_UINT(3u, debug_log_calls);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_download_rejects_when_upload_buffer_overflowed);
@@ -370,5 +436,6 @@ int main(void) {
     RUN_TEST(test_log_tail_seeks_default_custom_small_and_missing);
     RUN_TEST(test_log_truncate_clears_active_log_download_and_propagates_status);
     RUN_TEST(test_download_resend_rewinds_without_advancing_offset);
+    RUN_TEST(test_quiet_inspection_downloads_emit_zero_debug_logs);
     return UNITY_END();
 }

@@ -62,6 +62,7 @@ FAKE_VALUE_FUNC(bool, file_exists, const char *);
 FAKE_VALUE_FUNC(bool, file_delete, const char *);
 FAKE_VALUE_FUNC(bool, file_copy, const char *, const char *);
 FAKE_VALUE_FUNC(bool, file_admin_download_is_active);
+FAKE_VALUE_FUNC(bool, file_admin_download_is_quiet);
 
 FAKE_VALUE_FUNC(bool, conf_set, const char *, uint8_t);
 FAKE_VOID_FUNC(conf_reset);
@@ -139,12 +140,14 @@ uint8_t conf_get(const char *key) {
 }
 
 static char last_debug_log[256];
+static unsigned int debug_log_calls = 0;
 
 void debug_log(const char *fmt, ...) {
     va_list args;
     va_start(args, fmt);
     vsnprintf(last_debug_log, sizeof(last_debug_log), fmt, args);
     va_end(args);
+    debug_log_calls++;
 }
 
 static void simulate_i2c_write_reg(uint8_t reg, uint8_t val) {
@@ -183,6 +186,7 @@ void setUp(void) {
     mock_pico_reset();
     captured_slave_handler = NULL;
     last_debug_log[0] = '\0';
+    debug_log_calls = 0;
 
     RESET_FAKE(wp5_i2c_slave_init);
     RESET_FAKE(wp5_i2c_slave_deinit);
@@ -194,6 +198,7 @@ void setUp(void) {
     RESET_FAKE(unmount_fatfs);
     RESET_FAKE(mount_fatfs);
     RESET_FAKE(file_admin_download_is_active);
+    RESET_FAKE(file_admin_download_is_quiet);
     RESET_FAKE(create_default_dirs);
     RESET_FAKE(file_exists);
     RESET_FAKE(file_delete);
@@ -1023,6 +1028,70 @@ static void test_ota_admin_commands_dispatch_and_dir_resets_upload_only(void) {
     TEST_ASSERT_EQUAL_UINT(0, file_admin_clear_download_state_fake.call_count);
 }
 
+static void test_quiet_inspection_admin_commands_suppress_routine_debug_log(void) {
+    /* Quiet read-only commands on success must emit zero debug_log calls */
+    ota_handle_info_fake.return_val = ADMIN_STATUS_OK;
+    file_admin_log_ram_snapshot_fake.return_val = ADMIN_STATUS_OK;
+    file_admin_log_tail_fake.return_val = ADMIN_STATUS_OK;
+    file_admin_load_chunk_fake.return_val = ADMIN_STATUS_OK;
+    file_admin_download_resend_fake.return_val = ADMIN_STATUS_OK;
+    file_admin_download_is_quiet_fake.return_val = true;
+
+    const uint16_t quiet_cmds[] = {
+        I2C_ADMIN_PWD_CMD_OTA_INFO,
+        I2C_ADMIN_PWD_CMD_LOG_RAM_SNAPSHOT,
+        I2C_ADMIN_PWD_CMD_LOG_TAIL,
+        I2C_ADMIN_PWD_CMD_FILE_DOWNLOAD_NEXT,
+        I2C_ADMIN_PWD_CMD_DOWNLOAD_RESEND,
+    };
+    debug_log_calls = 0;
+    for (size_t i = 0; i < sizeof(quiet_cmds) / sizeof(quiet_cmds[0]); i++) {
+        simulate_i2c_write_reg(I2C_ADMIN_PASSWORD, (uint8_t)(quiet_cmds[i] >> 8));
+        simulate_i2c_write_reg(I2C_ADMIN_COMMAND, (uint8_t)(quiet_cmds[i] & 0xFF));
+        i2c_process_pending_admin_command();
+        TEST_ASSERT_EQUAL_HEX8(ADMIN_STATUS_OK, simulate_i2c_read_reg(I2C_ADMIN_CONTEXT));
+    }
+    TEST_ASSERT_EQUAL_UINT(0u, debug_log_calls);
+
+    /* Failures MUST still log even when quiet */
+    ota_handle_info_fake.return_val = ADMIN_STATUS_IO_ERROR;
+    simulate_i2c_write_reg(I2C_ADMIN_PASSWORD, (uint8_t)(I2C_ADMIN_PWD_CMD_OTA_INFO >> 8));
+    simulate_i2c_write_reg(I2C_ADMIN_COMMAND, (uint8_t)(I2C_ADMIN_PWD_CMD_OTA_INFO & 0xFF));
+    i2c_process_pending_admin_command();
+    TEST_ASSERT_EQUAL_UINT(1u, debug_log_calls);
+
+    file_admin_log_tail_fake.return_val = ADMIN_STATUS_FILE_NOT_FOUND;
+    simulate_i2c_write_reg(I2C_ADMIN_PASSWORD, (uint8_t)(I2C_ADMIN_PWD_CMD_LOG_TAIL >> 8));
+    simulate_i2c_write_reg(I2C_ADMIN_COMMAND, (uint8_t)(I2C_ADMIN_PWD_CMD_LOG_TAIL & 0xFF));
+    i2c_process_pending_admin_command();
+    TEST_ASSERT_EQUAL_UINT(2u, debug_log_calls);
+
+    file_admin_load_chunk_fake.return_val = ADMIN_STATUS_IO_ERROR;
+    simulate_i2c_write_reg(I2C_ADMIN_PASSWORD, (uint8_t)(I2C_ADMIN_PWD_CMD_FILE_DOWNLOAD_NEXT >> 8));
+    simulate_i2c_write_reg(I2C_ADMIN_COMMAND, (uint8_t)(I2C_ADMIN_PWD_CMD_FILE_DOWNLOAD_NEXT & 0xFF));
+    i2c_process_pending_admin_command();
+    TEST_ASSERT_EQUAL_UINT(3u, debug_log_calls);
+
+    /* Non-quiet 0xA560 and mutating commands MUST still log */
+    file_admin_download_is_quiet_fake.return_val = false;
+    file_admin_load_chunk_fake.return_val = ADMIN_STATUS_OK;
+    file_admin_log_truncate_fake.return_val = ADMIN_STATUS_OK;
+    ota_handle_begin_fake.return_val = ADMIN_STATUS_OK;
+
+    debug_log_calls = 0;
+    const uint16_t logged_cmds[] = {
+        I2C_ADMIN_PWD_CMD_FILE_DOWNLOAD_NEXT,
+        I2C_ADMIN_PWD_CMD_LOG_TRUNCATE,
+        I2C_ADMIN_PWD_CMD_OTA_BEGIN,
+    };
+    for (size_t i = 0; i < sizeof(logged_cmds) / sizeof(logged_cmds[0]); i++) {
+        simulate_i2c_write_reg(I2C_ADMIN_PASSWORD, (uint8_t)(logged_cmds[i] >> 8));
+        simulate_i2c_write_reg(I2C_ADMIN_COMMAND, (uint8_t)(logged_cmds[i] & 0xFF));
+        i2c_process_pending_admin_command();
+    }
+    TEST_ASSERT_EQUAL_UINT(3u, debug_log_calls);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_i2c_slave_request_in_isr_uses_busy_wait_not_sleep);
@@ -1061,5 +1130,6 @@ int main(void) {
     RUN_TEST(test_ext_telemetry_registers_and_new_conf_validation);
     RUN_TEST(test_raw_binary_burst_preserves_delimiters_and_nul_bytes);
     RUN_TEST(test_ota_admin_commands_dispatch_and_dir_resets_upload_only);
+    RUN_TEST(test_quiet_inspection_admin_commands_suppress_routine_debug_log);
     return UNITY_END();
 }

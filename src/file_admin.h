@@ -76,6 +76,15 @@ void file_admin_clear_download_state(void);
 bool file_admin_download_is_active(void);
 
 /**
+ * Check whether the current or most recently staged download session is a
+ * quiet read-only inspection download (0xA661, 0xA762, 0xB065).
+ * Kept intact across EOF until cleared so trailing 0xA964 resends stay quiet.
+ *
+ * @return true if routine debug logging should be suppressed for this download
+ */
+bool file_admin_download_is_quiet(void);
+
+/**
  * Snapshot live RAM log ring buffer and stage the first download chunk.
  * Works regardless of I2C_ADMIN_DIR and does not touch FatFs.
  */

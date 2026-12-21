@@ -683,19 +683,30 @@ static void run_admin_command_deferred(uint8_t dir, uint8_t pwd, uint8_t cmd) {
             status = file_admin_delete(dir);
             break;
 
-        case I2C_ADMIN_PWD_CMD_FILE_DOWNLOAD_NEXT:  // Load next chunk for chunked download
-            debug_log("Admin CMD: File Download Next\n");
+        case I2C_ADMIN_PWD_CMD_FILE_DOWNLOAD_NEXT: { // Load next chunk for chunked download
+            bool quiet = file_admin_download_is_quiet();
+            if (!quiet) {
+                debug_log("Admin CMD: File Download Next\n");
+            }
             status = file_admin_load_chunk();
+            if (quiet && status != ADMIN_STATUS_OK) {
+                debug_log("Admin CMD: File Download Next failed (status=0x%02x)\n", status);
+            }
             break;
+        }
 
         case I2C_ADMIN_PWD_CMD_LOG_RAM_SNAPSHOT:    // Snapshot live RAM log ring buffer
-            debug_log("Admin CMD: Log RAM Snapshot\n");
             status = file_admin_log_ram_snapshot();
+            if (status != ADMIN_STATUS_OK) {
+                debug_log("Admin CMD: Log RAM Snapshot failed (status=0x%02x)\n", status);
+            }
             break;
 
         case I2C_ADMIN_PWD_CMD_LOG_TAIL:            // Tail /log/WittyPi5.log
-            debug_log("Admin CMD: Log Tail\n");
             status = file_admin_log_tail();
+            if (status != ADMIN_STATUS_OK) {
+                debug_log("Admin CMD: Log Tail failed (status=0x%02x)\n", status);
+            }
             break;
 
         case I2C_ADMIN_PWD_CMD_LOG_TRUNCATE:        // Truncate /log/WittyPi5.log and remove .1
@@ -703,14 +714,23 @@ static void run_admin_command_deferred(uint8_t dir, uint8_t pwd, uint8_t cmd) {
             status = file_admin_log_truncate();
             break;
 
-        case I2C_ADMIN_PWD_CMD_DOWNLOAD_RESEND:     // Resend currently staged download chunk
-            debug_log("Admin CMD: Download Resend\n");
+        case I2C_ADMIN_PWD_CMD_DOWNLOAD_RESEND: {   // Resend currently staged download chunk
+            bool quiet = file_admin_download_is_quiet();
+            if (!quiet) {
+                debug_log("Admin CMD: Download Resend\n");
+            }
             status = file_admin_download_resend();
+            if (quiet && status != ADMIN_STATUS_OK) {
+                debug_log("Admin CMD: Download Resend failed (status=0x%02x)\n", status);
+            }
             break;
+        }
 
         case I2C_ADMIN_PWD_CMD_OTA_INFO:
-            debug_log("Admin CMD: OTA Info\n");
             status = ota_handle_info();
+            if (status != ADMIN_STATUS_OK) {
+                debug_log("Admin CMD: OTA Info failed (status=0x%02x)\n", status);
+            }
             break;
 
         case I2C_ADMIN_PWD_CMD_OTA_BEGIN:

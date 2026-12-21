@@ -83,8 +83,11 @@ FAKE_VALUE_FUNC(FRESULT, f_write, FIL *, const void *, UINT, UINT *);
 FAKE_VALUE_FUNC(FRESULT, f_close, FIL *);
 FAKE_VALUE_FUNC(FRESULT, f_stat, const char *, FILINFO *);
 
+static unsigned int debug_log_calls = 0;
+
 void debug_log(const char *fmt, ...) {
     (void)fmt;
+    debug_log_calls++;
 }
 
 /* --- i2c.h buffer & protocol helpers for file_admin.c + ota.c --- */
@@ -304,6 +307,7 @@ static void extract_download_chunk_payload(char *out, size_t out_sz) {
 
 void setUp(void) {
     mock_pico_reset();
+    debug_log_calls = 0;
     memset(mock_flash_mem, 0xEE, sizeof(mock_flash_mem));
     current_rpi_state = STATE_ON;
     mock_partitioned = true;
@@ -355,6 +359,7 @@ static void test_ota_info_stages_framed_json_for_all_boot_states(void) {
     TEST_ASSERT_EQUAL_HEX8(ADMIN_STATUS_OK, file_admin_load_chunk());
     extract_download_chunk_payload(eof, sizeof(eof));
     TEST_ASSERT_EQUAL_STRING("", eof);
+    TEST_ASSERT_EQUAL_UINT(0u, debug_log_calls);
 
     /* Slot B active -> target 0 */
     mock_active_partition = 1;

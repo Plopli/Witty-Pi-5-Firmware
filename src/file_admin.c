@@ -21,6 +21,7 @@ typedef struct {
     bool active;                             // Session in progress
     bool is_ram_snapshot;                    // True when serving ram_snapshot_buf instead of FatFs
     bool has_staged_chunk;                   // True when download buffer holds a staged chunk (incl. EOF)
+    bool quiet_download;                     // True for read-only inspection downloads (0xA661, 0xA762, 0xB065)
 } DownloadState;
 
 static DownloadState download_state = {0};
@@ -190,9 +191,12 @@ uint8_t file_admin_load_chunk(void) {
         download_state.has_staged_chunk = true;
 
         bool was_ram_snapshot = download_state.is_ram_snapshot;
+        bool was_quiet = download_state.quiet_download;
         // End session
         download_state.active = false;
-        debug_log("Download complete\n");
+        if (!was_quiet) {
+            debug_log("Download complete\n");
+        }
 
         if (!was_ram_snapshot) {
             // Flush urgent logs before the client starts consuming the EOF packet.
@@ -257,10 +261,12 @@ uint8_t file_admin_load_chunk(void) {
     // Advance position
     download_state.offset += bytes_read;
 
-    debug_log("Chunk: %lu bytes (offset now %lu/%lu)\n",
-              (unsigned long)bytes_read,
-              (unsigned long)download_state.offset,
-              (unsigned long)download_state.file_size);
+    if (!download_state.quiet_download) {
+        debug_log("Chunk: %lu bytes (offset now %lu/%lu)\n",
+                  (unsigned long)bytes_read,
+                  (unsigned long)download_state.offset,
+                  (unsigned long)download_state.file_size);
+    }
 
     if (!download_state.is_ram_snapshot) {
         // This is a safe boundary before the client starts consuming the prepared download packet.
@@ -426,6 +432,7 @@ uint8_t file_admin_download(uint8_t dir) {
     download_state.active = true;
     download_state.is_ram_snapshot = false;
     download_state.has_staged_chunk = false;
+    download_state.quiet_download = false;
 
     debug_log("Download started: %s (%lu bytes)\n", filepath, (unsigned long)fno.fsize);
 
@@ -494,6 +501,10 @@ bool file_admin_download_is_active(void) {
     return download_state.active;
 }
 
+bool file_admin_download_is_quiet(void) {
+    return download_state.quiet_download;
+}
+
 uint8_t file_admin_stage_memory_download(const uint8_t *data, size_t len) {
     file_admin_clear_download_state();
 
@@ -510,6 +521,7 @@ uint8_t file_admin_stage_memory_download(const uint8_t *data, size_t len) {
     download_state.active = true;
     download_state.is_ram_snapshot = true;
     download_state.has_staged_chunk = false;
+    download_state.quiet_download = true;
 
     return file_admin_load_chunk();
 }
@@ -524,6 +536,7 @@ uint8_t file_admin_log_ram_snapshot(void) {
     download_state.active = true;
     download_state.is_ram_snapshot = true;
     download_state.has_staged_chunk = false;
+    download_state.quiet_download = true;
 
     return file_admin_load_chunk();
 }
@@ -552,6 +565,7 @@ uint8_t file_admin_log_tail(void) {
     download_state.active = true;
     download_state.is_ram_snapshot = false;
     download_state.has_staged_chunk = false;
+    download_state.quiet_download = true;
 
     return file_admin_load_chunk();
 }
