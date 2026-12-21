@@ -8,9 +8,13 @@
 #ifdef WP5_TEST_FLASH_XIP
 extern uint8_t mock_flash_mem[];
 #define XIP_BASE          ((uintptr_t)mock_flash_mem)
+#define XIP_NOCACHE_NOALLOC_NOTRANSLATE_BASE ((uintptr_t)mock_flash_mem)
 #else
 #ifndef XIP_BASE
 #define XIP_BASE          0x10000000u
+#endif
+#ifndef XIP_NOCACHE_NOALLOC_NOTRANSLATE_BASE
+#define XIP_NOCACHE_NOALLOC_NOTRANSLATE_BASE 0x1c000000u
 #endif
 #endif
 

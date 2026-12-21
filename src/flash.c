@@ -5,6 +5,16 @@
 #include "led.h"
 #include "i2c.h"
 
+#if defined(PICO_RP2350) && !defined(WP5_TEST_FLASH_XIP) && !defined(XIP_NOCACHE_NOALLOC_NOTRANSLATE_BASE)
+#error "XIP_NOCACHE_NOALLOC_NOTRANSLATE_BASE is required on RP2350"
+#endif
+
+#ifdef XIP_NOCACHE_NOALLOC_NOTRANSLATE_BASE
+#define WP5_FLASH_READ_BASE XIP_NOCACHE_NOALLOC_NOTRANSLATE_BASE
+#else
+#define WP5_FLASH_READ_BASE XIP_BASE
+#endif
+
 uint8_t boot_sector[FAT_BLOCK_SIZE] = {
     //---------------- Sector 0: Boot Sector ----------------//
     0xEB, 0x3C, 0x90, // Jump Instruction
@@ -185,7 +195,7 @@ bool flash_fatfs_read_offset(uint32_t block, uint32_t offset, uint8_t *buffer, s
     if (buffer_size == 0) {
         return true;
     }
-    const uint8_t *data = (const uint8_t *)(XIP_BASE + FLASH_FAT_OFFSET + start_addr);
+    const uint8_t *data = (const uint8_t *)(WP5_FLASH_READ_BASE + FLASH_FAT_OFFSET + start_addr);
     memcpy(buffer, data, buffer_size);
     return true;
 }
@@ -250,7 +260,7 @@ bool flash_fatfs_write_offset(uint32_t block, uint32_t offset, const uint8_t *bu
         watchdog_update();
         // Read current flash sector
         uint32_t curr_sector_addr = FLASH_FAT_OFFSET + (curr_sector * FLASH_SECTOR_SIZE);
-        memcpy(sector_buffer, (const uint8_t *)(XIP_BASE + curr_sector_addr), FLASH_SECTOR_SIZE);
+        memcpy(sector_buffer, (const uint8_t *)(WP5_FLASH_READ_BASE + curr_sector_addr), FLASH_SECTOR_SIZE);
 
         // Calculate the range to be updated in current sector
         uint32_t sector_start_offset = (curr_sector == start_flash_sector) ?
