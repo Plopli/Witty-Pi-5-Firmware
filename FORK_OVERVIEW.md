@@ -34,12 +34,16 @@ This branch builds on upstream [`uugear/Witty-Pi-5-Firmware`](https://github.com
   - Throttle BOOTSEL QSPI polling (`20 ms`) with time-based long-press detection (`3 s`).
 
 ### Tier 2 — Reliability & Host Unit-Test Harness
-- **Host Unit & Regression Suite (`tests/CMakeLists.txt`):** `22` CTest targets (`3` DST regression tests + `19` Unity + FFF unit test suites, **`167` Unity tests**) compiled and run under **ASan/UBSan** (`-DWP5_ENABLE_SANITIZERS=ON`).
+- **Host Unit & Regression Suite (`tests/CMakeLists.txt`):** `25` CTest targets (`3` DST regression tests + `22` Unity + FFF unit test suites, **`191` Unity tests**) compiled and run under **ASan/UBSan** (`-DWP5_ENABLE_SANITIZERS=ON`).
 - **Standalone DST Regression Runner:** `bash tests/run_dst_tests.sh`.
-- **ADC `START2` Assembly Verifier:** `python3 tools/verify_adc_start2.py` verifies `wp5_adc_convert5_start2` Flash XIP placement, `0 mod 8` phase alignment, and all `52` instruction bytes on both `wp5fw_hat_plus.elf` and `wp5fw_mini.elf`.
+- **ADC `START2` Assembly Verifier:** `python3 tools/verify_adc_start2.py` verifies `wp5_adc_convert5_start2` Flash XIP placement, `0 mod 8` phase alignment, and all `52` instruction bytes across all four ELFs (`wp5fw_hat_plus.elf`, `wp5fw_mini.elf`, `wp5fw_hat_plus_ota.elf`, `wp5fw_mini_ota.elf`).
 
-### Tier 3 — Backwards-Compatible I2C Protocol Extensions
-- Adds capability-advertised registers `0x39–0x3A`, `0x48–0x4F`, extended admin opcodes `0xA661–0xA964`, transfer heartbeat credit, and `powman_hw->scratch[1]` persistence for saturating failover/watchdog counters.
+### Tier 3 — Backwards-Compatible I2C Protocol Extensions & Live A/B OTA
+- Adds capability-advertised registers `0x39–0x3A`, `0x48–0x4F`, extended admin opcodes `0xA661–0xA964`, transfer heartbeat credit, and `powman_hw->scratch[1..3]` persistence for failover/watchdog counters, warm-handoff state, and `action_reason`.
+- Adds **Live Zero-Downtime A/B I2C OTA** (`WP5_CAP_OTA_EXT = 0x08`, `I2C_EXT_CAPS = 0x0F`, opcodes `0xB065–0xB66B`):
+  - RP2350 16 MiB A/B partition table (`partitions.json`): 8 KiB PT (`0x000000..0x001FFF`), 988 KiB Slot A (`0x002000..0x0F8FFF`), 988 KiB Slot B (`0x0F9000..0x1EFFFF`), untouched 14 MiB FAT12 (`0x1F0000..0xFEFFFF`, read via untranslated XIP `0x1C000000`).
+  - One-time USB BOOTSEL install via `build/wp5fw_{hat_plus,mini}_factory.uf2` (preserves existing `/conf`, `/log`, `/schedule`), followed by live updates over I2C with `build/wp5fw_{hat_plus,mini}_ota.{uf2,bin}`.
+  - Glitch-free `PADS_BANK0.ISO` warm-reboot handoff on `GP13`/`GP12` (`src/warm_reboot.{c,h}`) keeps the Raspberry Pi powered across `rom_reboot()`, with a `15 s` monotonic TBYB rollback guard.
 - Full specification: [docs/PROTOCOL_EXTENSIONS.md](./docs/PROTOCOL_EXTENSIONS.md).
 
 ### Tier 4 — Hardware Verification Summary
@@ -47,6 +51,7 @@ This branch builds on upstream [`uugear/Witty-Pi-5-Firmware`](https://github.com
   - Extended soak testing (continuous telemetry polling, log/schedule transfers, concurrent reads/writes).
   - Controlled reboot and poweroff cycles.
   - POWMAN deep-sleep hibernation with scheduled `:00` / `:15` / `:30` RTC wakes (including `0`-second countdown wake verification).
+  - Live zero-downtime I2C OTA: `.bin` (`B → A`) and `.uf2` (`A → B`) updates completed in **`15.59 s`** with continuous Pi uptime and zero `dmesg` errors; glitch-free **`15 s` TBYB auto-rollback** (`--no-commit`) rolled back `B → A` (`Warm reboot handoff OK ... slot=0 tbyb=0`) with zero Pi reboot; board-mismatch (`0x52` on `0x51`) and factory UF2 (`0xE48BFF57`) safety guards blocked unsafe images prior to flashing.
   - **Raspberry Pi 3 (BCM2837) Note:** The stock `i2c-bcm2835` hardware controller has known clock-stretching errata that can corrupt multi-byte/stream I2C transfers with the RP2350 slave. On RPi 3 hardware, switching bus 1 to software `i2c-gpio` in `/boot/firmware/config.txt` (or `/boot/config.txt`) avoids these errata:
     ```ini
     dtoverlay=i2c-gpio,bus=1,i2c_gpio_sda=2,i2c_gpio_scl=3,i2c_gpio_delay_us=5
