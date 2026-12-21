@@ -16,11 +16,10 @@
 #include "dummy_load.h"
 #include "script.h"
 #include "hibernate.h"
+#include "warm_reboot.h"
 
 
 #define GPIO_PI_HAS_3V3     11
-#define GPIO_DCDC_ENABLE    12
-#define GPIO_PI_POWER_CTRL  13
 
 #define MIN_VUSB_MV         4750
 #define MIN_VIN_MV          5000
@@ -371,8 +370,6 @@ void schedule_rpi_off_intermittent_task(void) {
  * Initialize power manager
  */
 void power_init(void) {
-	current_rpi_state = STATE_OFF;
-	power_mode = POWER_MODE_NONE;
 	power_low_counter = 0;
 	heartbeat_missing_count = 0;
 	power_cut_callback = NULL;
@@ -391,6 +388,35 @@ void power_init(void) {
 	gpio_set_dir(GPIO_PI_HAS_3V3, GPIO_IN);
 	gpio_set_input_enabled(GPIO_PI_HAS_3V3, false); // Disable by default due to RP2350-E9
 	power_refresh_rpi_3v3_cache();
+
+	if (warm_reboot_was_handoff()) {
+		if (!warm_reboot_gp12_preserved()) {
+			gpio_init(GPIO_DCDC_ENABLE);
+			gpio_set_dir(GPIO_DCDC_ENABLE, GPIO_OUT);
+			gpio_put(GPIO_DCDC_ENABLE, false);
+		}
+		if (!warm_reboot_gp13_preserved()) {
+			gpio_init(GPIO_PI_POWER_CTRL);
+			gpio_set_dir(GPIO_PI_POWER_CTRL, GPIO_OUT);
+			gpio_put(GPIO_PI_POWER_CTRL, false);
+		}
+		if (warm_reboot_has_action_reason()) {
+			action_reason = warm_reboot_saved_action_reason();
+		}
+		if (warm_reboot_rpi_was_on()) {
+			current_rpi_state = STATE_ON;
+			power_mode = warm_reboot_saved_power_mode();
+			reset_heatbeat_checking_timer();
+		} else {
+			current_rpi_state = STATE_OFF;
+			power_mode = POWER_MODE_NONE;
+			schedule_rpi_off_intermittent_task();
+		}
+		return;
+	}
+
+	current_rpi_state = STATE_OFF;
+	power_mode = POWER_MODE_NONE;
 
     gpio_init(GPIO_DCDC_ENABLE);
     gpio_set_dir(GPIO_DCDC_ENABLE, GPIO_OUT);
@@ -1058,4 +1084,17 @@ uint8_t power_get_watchdog_reset_count(void) {
 void power_restore_telemetry_after_hibernate(uint8_t failovers, uint8_t wd_resets) {
     failover_count = failovers;
     watchdog_reset_count = wd_resets;
+}
+
+void power_restore_warm_handoff_early(void) {
+    if (!warm_reboot_was_handoff()) {
+        return;
+    }
+    if (warm_reboot_rpi_was_on()) {
+        current_rpi_state = STATE_ON;
+        power_mode = warm_reboot_saved_power_mode();
+    }
+    if (warm_reboot_has_action_reason()) {
+        action_reason = warm_reboot_saved_action_reason();
+    }
 }

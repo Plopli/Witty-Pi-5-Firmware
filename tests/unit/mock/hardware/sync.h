@@ -6,6 +6,7 @@
 uint32_t save_and_disable_interrupts(void);
 void restore_interrupts(uint32_t status);
 void __dmb(void);
+void __dsb(void);
 void __wfi(void);
 void tight_loop_contents(void);
 

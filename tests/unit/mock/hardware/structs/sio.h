@@ -7,6 +7,8 @@
 
 typedef struct {
     volatile uint32_t gpio_hi_in;
+    volatile uint32_t gpio_set;
+    volatile uint32_t gpio_oe_set;
 } sio_hw_t;
 
 extern sio_hw_t *const sio_hw;

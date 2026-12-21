@@ -22,6 +22,10 @@
 #define POWER_MODE_VUSB     0
 #define POWER_MODE_VIN      1
 
+// Power control GPIOs
+#define GPIO_DCDC_ENABLE    12
+#define GPIO_PI_POWER_CTRL  13
+
 
 /**
  * Initialize power manager
@@ -177,5 +181,8 @@ uint8_t power_get_watchdog_reset_count(void);
 
 /** Restore extended telemetry counters after POWMAN hibernation resume. */
 void power_restore_telemetry_after_hibernate(uint8_t failovers, uint8_t wd_resets);
+
+/** Pre-populate power state/mode/reason before I2C1 slave init during a warm reboot. */
+void power_restore_warm_handoff_early(void);
 
 #endif

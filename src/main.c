@@ -30,6 +30,7 @@
 #include "dst.h"
 #include "action_scheduler.h"
 #include "file_admin.h"
+#include "warm_reboot.h"
 
 
 #define FACTORY_RESET_TIMEOUT_US	5000000
@@ -182,6 +183,10 @@ static bool recover_rtc_alarm_during_pulse_wake(const char *phase, uint32_t wake
 
 // Firmware main function
 int main() {
+    warm_reboot_early_init();
+    if (warm_reboot_was_handoff()) {
+        power_restore_warm_handoff_early();
+    }
 
 	stdio_init_all();
 
@@ -209,6 +214,14 @@ int main() {
 
     hibernate_init();   // Initialize hibernation manager
 
+    if (warm_reboot_was_handoff() && warm_reboot_has_telemetry()) {
+        power_restore_telemetry_after_hibernate(
+            warm_reboot_saved_failover_count(),
+            warm_reboot_saved_watchdog_resets()
+        );
+    }
+    warm_reboot_tbyb_init();
+
     bool resumed_from_hibernate = hibernate_was_resumed();
     int hibernate_ts_alert_status = -1;
     if (resumed_from_hibernate &&
@@ -223,7 +236,7 @@ int main() {
     rtc_init(rtc_alarm_occuried_callback); // Initialize RTC
     dst_register_config_callbacks();
 
-    bool wd_reboot = watchdog_caused_reboot();
+    bool wd_reboot = !warm_reboot_was_handoff() && watchdog_caused_reboot();
     power_set_hw_watchdog_reboot(wd_reboot);
     if (wd_reboot) {
         debug_log("WARNING: MCU rebooted by hardware watchdog!\n");
@@ -234,6 +247,15 @@ int main() {
     button_init(button_pressed_callback, button_released_callback, button_long_pressed_callback);  // Initialize button
 
     power_init();   // Initialize power manager
+
+    if (warm_reboot_was_handoff()) {
+        debug_log("Warm reboot handoff OK (GP13=%d GP12=%d mode=%d slot=%d tbyb=%d)\n",
+                  warm_reboot_gp13_preserved() ? 1 : 0,
+                  warm_reboot_gp12_preserved() ? 1 : 0,
+                  (int)warm_reboot_saved_power_mode(),
+                  (int)warm_reboot_get_active_partition(),
+                  warm_reboot_tbyb_is_pending() ? 1 : 0);
+    }
 
     dummy_load_init();  // Initialize dummy load controller
 
@@ -364,7 +386,7 @@ int main() {
 
     // If device is newly powered and "Default ON" is configured, arm non-blocking startup countdown
 	uint8_t default_on = conf_get(CONF_DEFAULT_ON_DELAY);
-	if (!resumed_from_hibernate && default_on != 255 && current_rpi_state == STATE_OFF) {
+	if (!resumed_from_hibernate && !warm_reboot_was_handoff() && default_on != 255 && current_rpi_state == STATE_OFF) {
 		action_scheduler_arm_default_on(default_on);
 	}
 
@@ -395,6 +417,7 @@ int main() {
         tud_task();
         usb_msc_process_task();
         i2c_process_pending_admin_command();  // Process deferred admin commands (FS ops outside I2C IRQ)
+        warm_reboot_tbyb_process_task();      // Roll back cleanly if TBYB update is uncommitted at 15 s
         power_process_task();                 // Process deferred power-cycle restarts outside timer IRQ
         button_process_task();                // Process deferred button callbacks outside GPIO/timer IRQ
         if (ts_take_gpio_alert()) {

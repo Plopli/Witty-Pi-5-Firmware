@@ -14,6 +14,7 @@
 
 #include "power.h"
 #include "hibernate.h"
+#include "warm_reboot.h"
 #include "main.h"
 #include "conf.h"
 #include "adc.h"
@@ -77,6 +78,14 @@ FAKE_VALUE_FUNC(bool, tud_connect);
 FAKE_VOID_FUNC(watchdog_enable, uint32_t, bool);
 FAKE_VOID_FUNC(watchdog_update);
 FAKE_VOID_FUNC(watchdog_disable);
+
+FAKE_VALUE_FUNC(bool, warm_reboot_was_handoff);
+FAKE_VALUE_FUNC(bool, warm_reboot_gp13_preserved);
+FAKE_VALUE_FUNC(bool, warm_reboot_gp12_preserved);
+FAKE_VALUE_FUNC(bool, warm_reboot_rpi_was_on);
+FAKE_VALUE_FUNC(uint8_t, warm_reboot_saved_power_mode);
+FAKE_VALUE_FUNC(bool, warm_reboot_has_action_reason);
+FAKE_VALUE_FUNC(uint8_t, warm_reboot_saved_action_reason);
 
 /* Configurable conf_get stub */
 static uint8_t fake_ps_priority;
@@ -150,6 +159,13 @@ void setUp(void) {
     RESET_FAKE(watchdog_enable);
     RESET_FAKE(watchdog_update);
     RESET_FAKE(watchdog_disable);
+    RESET_FAKE(warm_reboot_was_handoff);
+    RESET_FAKE(warm_reboot_gp13_preserved);
+    RESET_FAKE(warm_reboot_gp12_preserved);
+    RESET_FAKE(warm_reboot_rpi_was_on);
+    RESET_FAKE(warm_reboot_saved_power_mode);
+    RESET_FAKE(warm_reboot_has_action_reason);
+    RESET_FAKE(warm_reboot_saved_action_reason);
     FFF_RESET_HISTORY();
 
     fake_ps_priority = POWER_SOURCE_PRIORITY_VUSB;
@@ -636,6 +652,36 @@ static void test_early_power_cut_debounce_and_reboot_preservation(void) {
     TEST_ASSERT_EQUAL_UINT8(STATE_OFF, current_rpi_state);
 }
 
+static void test_power_init_warm_reboot_handoff_preserves_gp13_gp12_state_and_reason(void) {
+    mock_pico_reset();
+    mock_pico_set_gpio_state(GPIO_PI_POWER_CTRL, true);
+    mock_pico_set_gpio_state(GPIO_DCDC_ENABLE, true);
+    fake_ps_priority = POWER_SOURCE_PRIORITY_VUSB;
+    fake_pulse_interval = 5;
+
+    warm_reboot_was_handoff_fake.return_val = true;
+    warm_reboot_gp13_preserved_fake.return_val = true;
+    warm_reboot_gp12_preserved_fake.return_val = true;
+    warm_reboot_rpi_was_on_fake.return_val = true;
+    warm_reboot_saved_power_mode_fake.return_val = POWER_MODE_VIN;
+    warm_reboot_has_action_reason_fake.return_val = true;
+    warm_reboot_saved_action_reason_fake.return_val = 0x8A;
+
+    power_restore_warm_handoff_early();
+    TEST_ASSERT_EQUAL_UINT8(STATE_ON, current_rpi_state);
+    TEST_ASSERT_EQUAL_UINT8(POWER_MODE_VIN, get_power_mode());
+    TEST_ASSERT_EQUAL_HEX8(0x8A, get_action_reason());
+
+    power_init();
+
+    TEST_ASSERT_TRUE(mock_pico_get_gpio_state(GPIO_PI_POWER_CTRL));
+    TEST_ASSERT_TRUE(mock_pico_get_gpio_state(GPIO_DCDC_ENABLE));
+    TEST_ASSERT_EQUAL_UINT8(STATE_ON, current_rpi_state);
+    TEST_ASSERT_EQUAL_UINT8(POWER_MODE_VIN, get_power_mode());
+    TEST_ASSERT_EQUAL_HEX8(0x8A, get_action_reason());
+    TEST_ASSERT_EQUAL_UINT(1u, mock_pico_active_alarm_count());
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_dcdc_enable_in_isr_does_not_sleep);
@@ -657,5 +703,6 @@ int main(void) {
     RUN_TEST(test_failover_and_watchdog_counters_saturate_and_persist_in_scratch1);
     RUN_TEST(test_low_voltage_debounce_zero_vs_multi_tick);
     RUN_TEST(test_early_power_cut_debounce_and_reboot_preservation);
+    RUN_TEST(test_power_init_warm_reboot_handoff_preserves_gp13_gp12_state_and_reason);
     return UNITY_END();
 }

@@ -25,6 +25,7 @@ void gpio_init(uint gpio);
 void gpio_set_dir(uint gpio, bool out);
 void gpio_put(uint gpio, bool value);
 bool gpio_get(uint gpio);
+bool gpio_get_out_level(uint gpio);
 void gpio_pull_up(uint gpio);
 void gpio_disable_pulls(uint gpio);
 void gpio_set_input_enabled(uint gpio, bool enabled);

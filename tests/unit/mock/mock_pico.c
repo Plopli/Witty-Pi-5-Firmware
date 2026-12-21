@@ -9,7 +9,9 @@
 #include "hardware/i2c.h"
 #include "hardware/irq.h"
 #include "hardware/powman.h"
+#include "hardware/structs/pads_bank0.h"
 #include "hardware/sync.h"
+#include "pico/bootrom.h"
 #include "bsp/board.h"
 #include "tusb.h"
 
@@ -447,6 +449,10 @@ bool gpio_get(uint gpio) {
     return mock_pico_get_gpio_state(gpio);
 }
 
+bool gpio_get_out_level(uint gpio) {
+    return mock_pico_get_gpio_state(gpio);
+}
+
 void gpio_pull_up(uint gpio) {
     (void)gpio;
 }
@@ -489,6 +495,9 @@ void restore_interrupts(uint32_t status) {
 }
 
 void __dmb(void) {
+}
+
+void __dsb(void) {
 }
 
 void __wfi(void) {
@@ -668,3 +677,21 @@ __attribute__((weak)) void watchdog_enable(uint32_t delay_ms, bool pause_on_debu
 __attribute__((weak)) void watchdog_update(void) {}
 __attribute__((weak)) void watchdog_disable(void) {}
 __attribute__((weak)) bool watchdog_caused_reboot(void) { return false; }
+
+__attribute__((weak)) void mock_on_hw_clear_bits(volatile uint32_t *addr, uint32_t mask) {
+    (void)addr;
+    (void)mask;
+}
+
+__attribute__((weak)) int rom_get_boot_info(boot_info_t *info) {
+    (void)info;
+    return 0;
+}
+
+__attribute__((weak)) int rom_reboot(uint32_t flags, uint32_t delay_ms, uint32_t p0, uint32_t p1) {
+    (void)flags;
+    (void)delay_ms;
+    (void)p0;
+    (void)p1;
+    return 0;
+}

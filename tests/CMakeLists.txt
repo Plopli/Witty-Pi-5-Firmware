@@ -200,3 +200,8 @@ add_wp5_unit_test(unit_fatfs_disk
     unit/test_fatfs_disk.c
     ${WP5_SRC_DIR}/fatfs_disk.c
 )
+
+add_wp5_unit_test(unit_warm_reboot
+    unit/test_warm_reboot.c
+    ${WP5_SRC_DIR}/warm_reboot.c
+)
