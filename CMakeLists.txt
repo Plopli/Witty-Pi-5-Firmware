@@ -35,6 +35,10 @@ file(GLOB_RECURSE SOURCES "src/*.c")
 
 
 function(add_wp5_firmware TARGET_NAME PRODUCT)
+    set(ENABLE_TBYB OFF)
+    if (ARGC GREATER 2)
+        set(ENABLE_TBYB ${ARGV2})
+    endif()
 
     add_executable(${TARGET_NAME}
         ${SOURCES}
@@ -44,6 +48,12 @@ function(add_wp5_firmware TARGET_NAME PRODUCT)
     target_compile_definitions(${TARGET_NAME} PRIVATE
         WP5_PRODUCT=${PRODUCT}
     )
+
+    if (ENABLE_TBYB)
+        target_compile_definitions(${TARGET_NAME} PRIVATE
+            PICO_CRT0_IMAGE_TYPE_TBYB=1
+        )
+    endif()
 
     target_sources(${TARGET_NAME} PRIVATE
         ${CMAKE_CURRENT_LIST_DIR}/compat/pico_i2c_slave/wp5_i2c_slave.c
@@ -81,3 +91,48 @@ endfunction()
 
 add_wp5_firmware(wp5fw_hat_plus 1)
 add_wp5_firmware(wp5fw_mini 2)
+add_wp5_firmware(wp5fw_hat_plus_ota 1 ON)
+add_wp5_firmware(wp5fw_mini_ota 2 ON)
+
+find_program(WP5_PICOTOOL picotool REQUIRED)
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+
+set(WP5_PARTITIONS_JSON "${CMAKE_CURRENT_SOURCE_DIR}/partitions.json")
+set(WP5_PT_UF2 "${CMAKE_CURRENT_BINARY_DIR}/pt.uf2")
+
+add_custom_command(
+    OUTPUT "${WP5_PT_UF2}"
+    COMMAND "${WP5_PICOTOOL}" partition create "${WP5_PARTITIONS_JSON}" "${WP5_PT_UF2}"
+    DEPENDS "${WP5_PARTITIONS_JSON}"
+    COMMENT "Generating RP2350 A/B partition table UF2 (pt.uf2)"
+    VERBATIM
+)
+
+add_custom_target(wp5_partition_table ALL
+    DEPENDS "${WP5_PT_UF2}"
+)
+
+function(add_wp5_factory_uf2 TARGET_NAME APP_TARGET)
+    set(APP_BIN "${CMAKE_CURRENT_BINARY_DIR}/${APP_TARGET}.bin")
+    set(OUT_UF2 "${CMAKE_CURRENT_BINARY_DIR}/${APP_TARGET}_factory.uf2")
+    add_custom_command(
+        OUTPUT "${OUT_UF2}"
+        COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tools/make_factory_uf2.py"
+            --picotool "${WP5_PICOTOOL}"
+            --pt-json "${WP5_PARTITIONS_JSON}"
+            --app-bin "${APP_BIN}"
+            --slot-offset 0x002000
+            --slot-size 0x0F7000
+            --out-uf2 "${OUT_UF2}"
+        DEPENDS "${APP_TARGET}" "${WP5_PARTITIONS_JSON}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/make_factory_uf2.py"
+        COMMENT "Generating factory UF2 (${APP_TARGET}_factory.uf2)"
+        VERBATIM
+    )
+    add_custom_target(${TARGET_NAME} ALL
+        DEPENDS "${OUT_UF2}"
+    )
+endfunction()
+
+add_wp5_factory_uf2(wp5fw_hat_plus_factory wp5fw_hat_plus)
+add_wp5_factory_uf2(wp5fw_mini_factory wp5fw_mini)
