@@ -210,3 +210,13 @@ add_wp5_unit_test(unit_ota_crypto
     unit/test_ota_crypto.c
     ${WP5_SRC_DIR}/ota_crypto.c
 )
+
+add_wp5_unit_test(unit_ota
+    unit/test_ota.c
+    ${WP5_SRC_DIR}/ota.c
+    ${WP5_SRC_DIR}/ota_crypto.c
+    ${WP5_SRC_DIR}/file_admin.c
+)
+target_compile_definitions(unit_ota PRIVATE
+    WP5_TEST_FLASH_XIP=1
+)
