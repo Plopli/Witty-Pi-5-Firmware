@@ -701,3 +701,15 @@ __attribute__((weak)) int rom_explicit_buy(uint8_t *buffer, uint32_t buffer_size
     (void)buffer_size;
     return 0;
 }
+
+__attribute__((weak)) int rom_get_partition_table_info(uint32_t *out_buffer, uint32_t out_buffer_word_size, uint32_t partition_and_flags) {
+    (void)out_buffer;
+    (void)out_buffer_word_size;
+    (void)partition_and_flags;
+    return BOOTROM_ERROR_NOT_FOUND;
+}
+
+__attribute__((weak)) int rom_get_b_partition(uint32_t pi_a) {
+    (void)pi_a;
+    return BOOTROM_ERROR_NOT_FOUND;
+}

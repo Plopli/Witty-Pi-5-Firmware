@@ -118,6 +118,14 @@ FAKE_VALUE_FUNC(uint8_t, file_admin_log_ram_snapshot);
 FAKE_VALUE_FUNC(uint8_t, file_admin_log_tail);
 FAKE_VALUE_FUNC(uint8_t, file_admin_log_truncate);
 FAKE_VALUE_FUNC(uint8_t, file_admin_download_resend);
+FAKE_VALUE_FUNC(bool, ota_is_active);
+FAKE_VALUE_FUNC(uint8_t, ota_handle_info);
+FAKE_VALUE_FUNC(uint8_t, ota_handle_begin);
+FAKE_VALUE_FUNC(uint8_t, ota_handle_write_page);
+FAKE_VALUE_FUNC(uint8_t, ota_handle_verify);
+FAKE_VALUE_FUNC(uint8_t, ota_handle_apply);
+FAKE_VALUE_FUNC(uint8_t, ota_handle_commit);
+FAKE_VALUE_FUNC(uint8_t, ota_handle_abort);
 
 FAKE_VALUE_FUNC(FRESULT, f_opendir, DIR *, const char *);
 FAKE_VALUE_FUNC(FRESULT, f_readdir, DIR *, FILINFO *);
@@ -218,6 +226,14 @@ void setUp(void) {
     RESET_FAKE(file_admin_download);
     RESET_FAKE(file_admin_delete);
     RESET_FAKE(file_admin_load_chunk);
+    RESET_FAKE(ota_is_active);
+    RESET_FAKE(ota_handle_info);
+    RESET_FAKE(ota_handle_begin);
+    RESET_FAKE(ota_handle_write_page);
+    RESET_FAKE(ota_handle_verify);
+    RESET_FAKE(ota_handle_apply);
+    RESET_FAKE(ota_handle_commit);
+    RESET_FAKE(ota_handle_abort);
     RESET_FAKE(f_opendir);
     RESET_FAKE(f_readdir);
     RESET_FAKE(f_closedir);
@@ -725,9 +741,9 @@ static void test_ext_magic_and_caps_are_read_only(void) {
     simulate_i2c_write_reg(I2C_EXT_MAGIC, 0x42);
     TEST_ASSERT_EQUAL_HEX8(WP5_EXT_MAGIC, simulate_i2c_read_reg(I2C_EXT_MAGIC));
 
-    TEST_ASSERT_EQUAL_HEX8(WP5_CAP_LOG_EXT | WP5_CAP_TRANSFER_EXT | WP5_CAP_TELEMETRY_EXT, simulate_i2c_read_reg(I2C_EXT_CAPS));
+    TEST_ASSERT_EQUAL_HEX8(WP5_CAP_LOG_EXT | WP5_CAP_TRANSFER_EXT | WP5_CAP_TELEMETRY_EXT | WP5_CAP_OTA_EXT, simulate_i2c_read_reg(I2C_EXT_CAPS));
     simulate_i2c_write_reg(I2C_EXT_CAPS, 0xFF);
-    TEST_ASSERT_EQUAL_HEX8(WP5_CAP_LOG_EXT | WP5_CAP_TRANSFER_EXT | WP5_CAP_TELEMETRY_EXT, simulate_i2c_read_reg(I2C_EXT_CAPS));
+    TEST_ASSERT_EQUAL_HEX8(WP5_CAP_LOG_EXT | WP5_CAP_TRANSFER_EXT | WP5_CAP_TELEMETRY_EXT | WP5_CAP_OTA_EXT, simulate_i2c_read_reg(I2C_EXT_CAPS));
 
     for (uint8_t reg = I2C_EXT_STATUS_FLAGS; reg <= I2C_EXT_WATCHDOG_RESETS; reg++) {
         TEST_ASSERT_EQUAL_HEX8(0x00, simulate_i2c_read_reg(reg));
@@ -960,6 +976,53 @@ static void test_raw_binary_burst_preserves_delimiters_and_nul_bytes(void) {
     TEST_ASSERT_EQUAL_UINT(0, i2c_get_upload_buffer_len());
 }
 
+static void test_ota_admin_commands_dispatch_and_dir_resets_upload_only(void) {
+    ota_handle_info_fake.return_val = ADMIN_STATUS_OK;
+    ota_handle_begin_fake.return_val = ADMIN_STATUS_OK;
+    ota_handle_write_page_fake.return_val = ADMIN_STATUS_OK;
+    ota_handle_verify_fake.return_val = ADMIN_STATUS_OK;
+    ota_handle_apply_fake.return_val = ADMIN_STATUS_OK;
+    ota_handle_commit_fake.return_val = ADMIN_STATUS_OK;
+    ota_handle_abort_fake.return_val = ADMIN_STATUS_OK;
+
+    const uint16_t cmds[] = {
+        I2C_ADMIN_PWD_CMD_OTA_INFO,
+        I2C_ADMIN_PWD_CMD_OTA_BEGIN,
+        I2C_ADMIN_PWD_CMD_OTA_WRITE_PAGE,
+        I2C_ADMIN_PWD_CMD_OTA_VERIFY,
+        I2C_ADMIN_PWD_CMD_OTA_APPLY,
+        I2C_ADMIN_PWD_CMD_OTA_COMMIT,
+        I2C_ADMIN_PWD_CMD_OTA_ABORT,
+    };
+    for (size_t i = 0; i < sizeof(cmds) / sizeof(cmds[0]); i++) {
+        simulate_i2c_write_reg(I2C_ADMIN_PASSWORD, (uint8_t)(cmds[i] >> 8));
+        simulate_i2c_write_reg(I2C_ADMIN_COMMAND, (uint8_t)(cmds[i] & 0xFF));
+        i2c_process_pending_admin_command();
+        TEST_ASSERT_EQUAL_HEX8(ADMIN_STATUS_OK, simulate_i2c_read_reg(I2C_ADMIN_CONTEXT));
+    }
+    TEST_ASSERT_EQUAL_UINT(1, ota_handle_info_fake.call_count);
+    TEST_ASSERT_EQUAL_UINT(1, ota_handle_begin_fake.call_count);
+    TEST_ASSERT_EQUAL_UINT(1, ota_handle_write_page_fake.call_count);
+    TEST_ASSERT_EQUAL_UINT(1, ota_handle_verify_fake.call_count);
+    TEST_ASSERT_EQUAL_UINT(1, ota_handle_apply_fake.call_count);
+    TEST_ASSERT_EQUAL_UINT(1, ota_handle_commit_fake.call_count);
+    TEST_ASSERT_EQUAL_UINT(1, ota_handle_abort_fake.call_count);
+
+    /* While OTA is active, a burst starting with '<' (page_index 0x003C) MUST be raw binary */
+    ota_is_active_fake.return_val = true;
+    simulate_i2c_write_reg(I2C_ADMIN_DIR, DIRECTORY_NONE);
+    const uint8_t ota_page_hdr[] = {I2C_ADMIN_UPLOAD_BURST, 4, '<', 0x00, '>', 0x00};
+    push_i2c_burst_stream(ota_page_hdr, sizeof(ota_page_hdr), true);
+    TEST_ASSERT_EQUAL_UINT(4, i2c_get_upload_buffer_len());
+    TEST_ASSERT_EQUAL_MEMORY(&ota_page_hdr[2], i2c_get_upload_buffer(), 4);
+    TEST_ASSERT_TRUE(i2c_is_raw_burst_active());
+
+    /* Re-writing same I2C_ADMIN_DIR resets upload buffer without clearing download state */
+    simulate_i2c_write_reg(I2C_ADMIN_DIR, DIRECTORY_NONE);
+    TEST_ASSERT_EQUAL_UINT(0, i2c_get_upload_buffer_len());
+    TEST_ASSERT_EQUAL_UINT(0, file_admin_clear_download_state_fake.call_count);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_i2c_slave_request_in_isr_uses_busy_wait_not_sleep);
@@ -997,5 +1060,6 @@ int main(void) {
     RUN_TEST(test_transfer_registers_credit_throttled_implicit_heartbeat);
     RUN_TEST(test_ext_telemetry_registers_and_new_conf_validation);
     RUN_TEST(test_raw_binary_burst_preserves_delimiters_and_nul_bytes);
+    RUN_TEST(test_ota_admin_commands_dispatch_and_dir_resets_upload_only);
     return UNITY_END();
 }

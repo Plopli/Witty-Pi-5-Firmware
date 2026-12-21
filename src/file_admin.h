@@ -1,6 +1,7 @@
 #ifndef _FILE_ADMIN_H_
 #define _FILE_ADMIN_H_
 
+#include <stddef.h>
 #include <stdint.h>
 #include <stdbool.h>
 
@@ -98,5 +99,11 @@ uint8_t file_admin_log_truncate(void);
  * (data or EOF) is re-delivered without advancing the file/RAM offset.
  */
 uint8_t file_admin_download_resend(void);
+
+/**
+ * Stage an arbitrary in-memory buffer for chunked download (<LLLL|data|HH> + EOF).
+ * Works regardless of I2C_ADMIN_DIR and does not touch FatFs.
+ */
+uint8_t file_admin_stage_memory_download(const uint8_t *data, size_t len);
 
 #endif

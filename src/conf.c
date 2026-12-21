@@ -11,6 +11,7 @@
 #include "log.h"
 #include "main.h"
 #include "i2c.h"
+#include "ota.h"
 
 
 #define CONF_FILE_PATH          "/conf/WittyPi5.conf"
@@ -742,7 +743,8 @@ void process_conf_task(void) {
     if (dirty) {
         if (to_us_since_boot(get_absolute_time()) >= SUPPRESS_CONF_FILE_SAVING_US &&
             !is_usb_msc_device_mounted() &&
-            !i2c_is_upload_active()) {
+            !i2c_is_upload_active() &&
+            !ota_is_active()) {
             if (i2c_external_slave_is_quiet(CONF_SAVE_I2C_QUIET_MS)) {
                 conf_sync();
             }

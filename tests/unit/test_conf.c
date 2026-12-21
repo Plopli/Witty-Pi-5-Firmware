@@ -32,6 +32,7 @@ FAKE_VALUE_FUNC(FRESULT, f_stat, const char *, FILINFO *);
 FAKE_VALUE_FUNC(bool, is_usb_msc_device_mounted);
 FAKE_VALUE_FUNC(bool, i2c_external_slave_is_quiet, uint32_t);
 FAKE_VALUE_FUNC(bool, i2c_is_upload_active);
+FAKE_VALUE_FUNC(bool, ota_is_active);
 FAKE_VALUE_FUNC(bool, i2c_external_slave_pause);
 FAKE_VOID_FUNC(i2c_external_slave_resume);
 
@@ -114,6 +115,7 @@ void setUp(void) {
     RESET_FAKE(is_usb_msc_device_mounted);
     RESET_FAKE(i2c_external_slave_is_quiet);
     RESET_FAKE(i2c_is_upload_active);
+    RESET_FAKE(ota_is_active);
     RESET_FAKE(i2c_external_slave_pause);
     RESET_FAKE(i2c_external_slave_resume);
     FFF_RESET_HISTORY();

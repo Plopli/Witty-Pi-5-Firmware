@@ -86,6 +86,7 @@ FAKE_VALUE_FUNC(bool, warm_reboot_rpi_was_on);
 FAKE_VALUE_FUNC(uint8_t, warm_reboot_saved_power_mode);
 FAKE_VALUE_FUNC(bool, warm_reboot_has_action_reason);
 FAKE_VALUE_FUNC(uint8_t, warm_reboot_saved_action_reason);
+FAKE_VALUE_FUNC(bool, ota_is_active);
 
 /* Configurable conf_get stub */
 static uint8_t fake_ps_priority;
@@ -166,6 +167,7 @@ void setUp(void) {
     RESET_FAKE(warm_reboot_saved_power_mode);
     RESET_FAKE(warm_reboot_has_action_reason);
     RESET_FAKE(warm_reboot_saved_action_reason);
+    RESET_FAKE(ota_is_active);
     FFF_RESET_HISTORY();
 
     fake_ps_priority = POWER_SOURCE_PRIORITY_VUSB;

@@ -131,6 +131,7 @@
 #define WP5_CAP_LOG_EXT             (1u << 0)  // 0x01: RAM snapshot, log tail, log truncate
 #define WP5_CAP_TRANSFER_EXT        (1u << 1)  // 0x02: chunk resend, burst upload, transfer heartbeat
 #define WP5_CAP_TELEMETRY_EXT       (1u << 2)  // 0x04: status flags, counters, debounce, early cut
+#define WP5_CAP_OTA_EXT             (1u << 3)  // 0x08: live A/B I2C OTA
 #define WP5_UPLOAD_BURST_MAX        32u
 
 #define WP5_EXT_FLAG_RPI_3V3_PRESENT    (1u << 0)
@@ -197,6 +198,13 @@
 #define I2C_ADMIN_PWD_CMD_LOG_TAIL                  0xA762
 #define I2C_ADMIN_PWD_CMD_LOG_TRUNCATE              0xA863
 #define I2C_ADMIN_PWD_CMD_DOWNLOAD_RESEND           0xA964
+#define I2C_ADMIN_PWD_CMD_OTA_INFO                  0xB065
+#define I2C_ADMIN_PWD_CMD_OTA_BEGIN                 0xB166
+#define I2C_ADMIN_PWD_CMD_OTA_WRITE_PAGE            0xB267
+#define I2C_ADMIN_PWD_CMD_OTA_VERIFY                0xB368
+#define I2C_ADMIN_PWD_CMD_OTA_APPLY                 0xB469
+#define I2C_ADMIN_PWD_CMD_OTA_COMMIT                0xB56A
+#define I2C_ADMIN_PWD_CMD_OTA_ABORT                 0xB66B
 
 
 /*

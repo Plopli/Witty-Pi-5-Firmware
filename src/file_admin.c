@@ -494,6 +494,26 @@ bool file_admin_download_is_active(void) {
     return download_state.active;
 }
 
+uint8_t file_admin_stage_memory_download(const uint8_t *data, size_t len) {
+    file_admin_clear_download_state();
+
+    if ((len > 0u && data == NULL) || len > sizeof(ram_snapshot_buf)) {
+        return ADMIN_STATUS_INVALID_PACKET;
+    }
+
+    if (len > 0u) {
+        memcpy(ram_snapshot_buf, data, len);
+    }
+    download_state.filepath[0] = '\0';
+    download_state.file_size = (uint32_t)len;
+    download_state.offset = 0;
+    download_state.active = true;
+    download_state.is_ram_snapshot = true;
+    download_state.has_staged_chunk = false;
+
+    return file_admin_load_chunk();
+}
+
 uint8_t file_admin_log_ram_snapshot(void) {
     file_admin_clear_download_state();
 

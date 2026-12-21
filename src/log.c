@@ -15,6 +15,7 @@
 #include "i2c.h"
 #include "file_admin.h"
 #include "usb_msc_device.h"
+#include "ota.h"
 
 #define MAX_MESSAGE_SIZE    256
 #define BUFFER_SIZE         LOG_BUFFER_SIZE
@@ -199,6 +200,7 @@ void process_log_task(void) {
 
         if (to_us_since_boot(get_absolute_time()) >= SUPPRESS_LOG_FILE_SAVING_US &&
                 !i2c_is_upload_active() &&
+                !ota_is_active() &&
                 ((emergency_save && emergency_save_allowed) ||
                  normal_save)) {
             save_logs_to_file();

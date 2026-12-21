@@ -20,6 +20,7 @@
 #include "usb_msc_device.h"
 #include "power.h"
 #include "dst.h"
+#include "ota.h"
 
 // POWMAN pwrup slots used by WP5.
 #define SRC_BUTTON      0
@@ -259,6 +260,11 @@ bool hibernate_can_enter(void) {
         hibernate_block_flags |= HIBERNATE_BLOCK_RTC_PENDING;
     }
 
+    // Never hibernate during an active live I2C OTA session.
+    if (ota_is_active()) {
+        hibernate_block_flags |= HIBERNATE_BLOCK_OTA_ACTIVE;
+    }
+
     // Already-active wake lines or latched GPIO wake events must be handled before entering POWMAN.
     if (hibernate_get_active_gpio_flags() != 0u ||
         button_has_pending_event() ||
@@ -337,6 +343,12 @@ int hibernate_enter(void) {
     // Do not touch RTC alarms when an unrelated condition already blocks sleep.
     if (!hibernate_can_enter() &&
         hibernate_get_block_flags() != HIBERNATE_BLOCK_RTC_PENDING) {
+        return PICO_ERROR_INVALID_STATE;
+    }
+
+    // A direct hibernation request must not bypass an active OTA session.
+    if (ota_is_active()) {
+        debug_log("Cannot hibernate: OTA session is active.\n");
         return PICO_ERROR_INVALID_STATE;
     }
 

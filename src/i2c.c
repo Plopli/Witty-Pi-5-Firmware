@@ -25,6 +25,7 @@
 #include "util.h"
 #include "file_admin.h"
 #include "usb_msc_device.h"
+#include "ota.h"
 
 
 #define PRODUCT_INFO_STR        PRODUCT_NAME " (Firmware: V" TO_STRING(FIRMWARE_VERSION_MAJOR) "." TO_STRING(FIRMWARE_VERSION_MINOR) "-plopli)\n"
@@ -77,7 +78,7 @@ _Static_assert(ADMIN_MAX_FILE_CONTENT + ADMIN_DOWNLOAD_PACKET_OVERHEAD <= DOWNLO
 
 #define DIRECTORY_COUNT         4
 
-#define WP5_EXT_CAPS_CURRENT    (WP5_CAP_LOG_EXT | WP5_CAP_TRANSFER_EXT | WP5_CAP_TELEMETRY_EXT)
+#define WP5_EXT_CAPS_CURRENT    (WP5_CAP_LOG_EXT | WP5_CAP_TRANSFER_EXT | WP5_CAP_TELEMETRY_EXT | WP5_CAP_OTA_EXT)
 
 
 int i2c_index = -1;
@@ -707,6 +708,40 @@ static void run_admin_command_deferred(uint8_t dir, uint8_t pwd, uint8_t cmd) {
             status = file_admin_download_resend();
             break;
 
+        case I2C_ADMIN_PWD_CMD_OTA_INFO:
+            debug_log("Admin CMD: OTA Info\n");
+            status = ota_handle_info();
+            break;
+
+        case I2C_ADMIN_PWD_CMD_OTA_BEGIN:
+            debug_log("Admin CMD: OTA Begin\n");
+            status = ota_handle_begin();
+            break;
+
+        case I2C_ADMIN_PWD_CMD_OTA_WRITE_PAGE:
+            status = ota_handle_write_page();
+            break;
+
+        case I2C_ADMIN_PWD_CMD_OTA_VERIFY:
+            debug_log("Admin CMD: OTA Verify\n");
+            status = ota_handle_verify();
+            break;
+
+        case I2C_ADMIN_PWD_CMD_OTA_APPLY:
+            debug_log("Admin CMD: OTA Apply\n");
+            status = ota_handle_apply();
+            break;
+
+        case I2C_ADMIN_PWD_CMD_OTA_COMMIT:
+            debug_log("Admin CMD: OTA Commit\n");
+            status = ota_handle_commit();
+            break;
+
+        case I2C_ADMIN_PWD_CMD_OTA_ABORT:
+            debug_log("Admin CMD: OTA Abort\n");
+            status = ota_handle_abort();
+            break;
+
         default:
             debug_log("Unknown admin command: pwd=0x%02x, cmd=0x%02x\n", pwd, cmd);
             status = ADMIN_STATUS_INVALID_PACKET;
@@ -1220,17 +1255,17 @@ static void i2c_slave_handler(i2c_inst_t *i2c, i2c_slave_event_t event) {
 					        i2c_admin_reg[I2C_ADMIN_DIR - I2C_ADMIN_FIRST] = old_value;
 					        break;
 					    }
+					    upload_buffer_index = 0;
+                        upload_buffer_len = 0;
+                        upload_buffer_overflow = false;
+                        upload_frame_active = false;
+                        upload_raw_binary_mode = false;
+                        upload_burst_active = false;
+                        upload_burst_remaining = 0;
+                        upload_burst_discard = false;
 					    if (old_value != data) {
     					    download_buffer_index = 0;
     					    download_buffer_len = 0;
-    					    upload_buffer_index = 0;
-                            upload_buffer_len = 0;
-                            upload_buffer_overflow = false;
-                            upload_frame_active = false;
-                            upload_raw_binary_mode = false;
-                            upload_burst_active = false;
-                            upload_burst_remaining = 0;
-                            upload_burst_discard = false;
                             file_admin_clear_download_state();  // Clear chunked download session
                             debug_log("Set directory to: %s\n", i2c_get_dir_path(data));
                         }
@@ -1260,8 +1295,10 @@ static void i2c_slave_handler(i2c_inst_t *i2c, i2c_slave_event_t event) {
                             }
                             keep_i2c_index = true;
                         } else {
-                            if (!upload_raw_binary_mode && !upload_frame_active &&
-                                upload_buffer_index == 0 && data != PACKET_BEGIN) {
+                            if (ota_is_active()) {
+                                upload_raw_binary_mode = true;
+                            } else if (!upload_raw_binary_mode && !upload_frame_active &&
+                                       upload_buffer_index == 0 && data != PACKET_BEGIN) {
                                 upload_raw_binary_mode = true;
                             }
                             if (upload_raw_binary_mode) {

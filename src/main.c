@@ -31,6 +31,7 @@
 #include "action_scheduler.h"
 #include "file_admin.h"
 #include "warm_reboot.h"
+#include "ota.h"
 
 
 #define FACTORY_RESET_TIMEOUT_US	5000000
@@ -221,6 +222,7 @@ int main() {
         );
     }
     warm_reboot_tbyb_init();
+    ota_init();
 
     bool resumed_from_hibernate = hibernate_was_resumed();
     int hibernate_ts_alert_status = -1;
@@ -418,6 +420,7 @@ int main() {
         usb_msc_process_task();
         i2c_process_pending_admin_command();  // Process deferred admin commands (FS ops outside I2C IRQ)
         warm_reboot_tbyb_process_task();      // Roll back cleanly if TBYB update is uncommitted at 15 s
+        ota_process_task();                   // Auto-abort abandoned OTA sessions after 60 s
         power_process_task();                 // Process deferred power-cycle restarts outside timer IRQ
         button_process_task();                // Process deferred button callbacks outside GPIO/timer IRQ
         if (ts_take_gpio_alert()) {
@@ -457,7 +460,7 @@ int main() {
         process_log_task();
         process_conf_task();
 		if (!factory_reset_pending && conf_get(CONF_BOOTSEL_FTY_RST)) {
-			check_bootsel_button_gated(i2c_is_file_transfer_active(), NULL, NULL, bootsel_long_pressed_callback);
+			check_bootsel_button_gated(i2c_is_file_transfer_active() || ota_is_active(), NULL, NULL, bootsel_long_pressed_callback);
 		}
         if (current_rpi_state == STATE_OFF) {
             // Let the deferred writer retry before another forced sleep attempt.
